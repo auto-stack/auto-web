@@ -6,4 +6,4 @@ Dependency direction: pure auto-web-contract has no Core/VM/Axum/UI/Man dependen
 
 Use scoped package/real consumer verification for new Web packages; integration with delivered language tm module governance belongs to PLAN-890 T-08. Preserve all original IDs, assertions, platform/ignored/slow conditions. Log/probe evidence stays local; commit Markdown summaries only. Final review and merge gates remain separate from stage commits.
 
-Before any worktree removal run `bash D:/autostack/wt-guard.sh <absolute-worktree>` and require clean. Stage pause retains worktrees and branches.
+Before any worktree removal run `pwsh -NoProfile -File D:/autostack/wt-guard.ps1 <absolute-worktree>` and require clean (Windows: pwsh only, never WSL/Git Bash). Stage pause retains worktrees and branches.
