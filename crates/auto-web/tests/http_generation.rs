@@ -154,8 +154,7 @@ impl Drop for EngineEnv {
 fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("p983-ace-a2r");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/ace-p983/a2r-service");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ace-p983/a2r-service");
     for rel in ["pac.at", "src/back/api.at"] {
         let source = fixture.join(rel);
         let destination = project.join(rel);
@@ -175,12 +174,13 @@ fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
     let member_src = workspace.join(&member).join("src");
     // 未手修生成物：a2x 双模块真实在场，api.rs 是委派 glue。
     let generated_ace = std::fs::read_to_string(member_src.join("generated_ace.rs")).unwrap();
-    assert!(generated_ace.contains("pub fn fn_value()"), "{generated_ace}");
     assert!(
-        std::fs::read_to_string(member_src.join("a2x_runtime.rs"))
-            .unwrap()
-            .contains("A2xResult")
+        generated_ace.contains("pub fn fn_value()"),
+        "{generated_ace}"
     );
+    assert!(std::fs::read_to_string(member_src.join("a2x_runtime.rs"))
+        .unwrap()
+        .contains("A2xResult"));
     let api_rs = std::fs::read_to_string(member_src.join("api.rs")).unwrap();
     assert!(api_rs.contains("generated_ace::fn_value()"), "{api_rs}");
     assert!(api_rs.contains("generated_ace::fn_big()"), "{api_rs}");
@@ -193,7 +193,9 @@ fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
     )
     .unwrap();
     let manifest_before = std::fs::read(&member_manifest).unwrap();
-    let rejected = auto_web::generate_api(&project, "rust").unwrap_err().to_string();
+    let rejected = auto_web::generate_api(&project, "rust")
+        .unwrap_err()
+        .to_string();
     assert!(rejected.contains("zero-param"), "{rejected}");
     assert!(
         rejected.contains("echo"),

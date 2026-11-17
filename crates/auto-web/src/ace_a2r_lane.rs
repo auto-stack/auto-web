@@ -166,7 +166,8 @@ pub fn emit_api_module(api_content: &str) -> Result<AceA2rEmit, String> {
         return Err("ace lane: no business handler functions survived lowering".into());
     }
     let input_hash = ace_a2x_core::sha256::sha256_hex(prepared.as_bytes());
-    let file_set = ace_a2x_rust::assemble_record_text_file_set(&view, &program, &input_hash, "main");
+    let file_set =
+        ace_a2x_rust::assemble_record_text_file_set(&view, &program, &input_hash, "main");
     let mut generated_rs = None;
     let mut runtime_rs = None;
     for (path, content) in &file_set.files {
@@ -196,13 +197,25 @@ mod lane_tests {
             "#[api(method = \"GET\", path = \"/value\")]\npub fn value() int { return 890 }\n#[api(method = \"GET\", path = \"/nonce\")]\npub fn nonce() str { return \"p983\" }\n",
         )
         .expect("emit subset module");
-        assert!(emit.generated_rs.contains("pub fn fn_value()"), "{}", emit.generated_rs);
+        assert!(
+            emit.generated_rs.contains("pub fn fn_value()"),
+            "{}",
+            emit.generated_rs
+        );
         assert!(emit.runtime_rs.contains("A2xResult"), "{}", emit.runtime_rs);
         assert_eq!(
             emit.functions,
             vec![
-                AceA2rFn { source_name: "value".into(), rust_name: "fn_value".into(), ret: AceA2rRet::Int },
-                AceA2rFn { source_name: "nonce".into(), rust_name: "fn_nonce".into(), ret: AceA2rRet::StrView },
+                AceA2rFn {
+                    source_name: "value".into(),
+                    rust_name: "fn_value".into(),
+                    ret: AceA2rRet::Int
+                },
+                AceA2rFn {
+                    source_name: "nonce".into(),
+                    rust_name: "fn_nonce".into(),
+                    ret: AceA2rRet::StrView
+                },
             ]
         );
     }
@@ -214,7 +227,10 @@ mod lane_tests {
         assert!(err.contains("zero-param"), "{err}");
         let err = emit_api_module("fn thing(none Nothing) int { return 0 }\n")
             .expect_err("unknown types must be rejected");
-        assert!(err.contains("diagnostics") || err.contains("unsupported"), "{err}");
+        assert!(
+            err.contains("diagnostics") || err.contains("unsupported"),
+            "{err}"
+        );
     }
 
     #[test]

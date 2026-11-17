@@ -87,7 +87,10 @@ impl WebPortError {
                 self.code()
             ),
             WebPortError::EmptyAddress => {
-                format!("http service: listen address must not be empty [{}]", self.code())
+                format!(
+                    "http service: listen address must not be empty [{}]",
+                    self.code()
+                )
             }
         }
     }
@@ -184,10 +187,7 @@ impl WebHostedService {
     }
 
     /// 纯路由集的静态受检准入（借用形态调用方无需构造整个服务）。
-    pub fn admit(
-        routes: &[WebRouteDecl],
-        request: &WebListenRequest,
-    ) -> Result<(), WebPortError> {
+    pub fn admit(routes: &[WebRouteDecl], request: &WebListenRequest) -> Result<(), WebPortError> {
         if request.address.trim().is_empty() {
             return Err(WebPortError::EmptyAddress);
         }
@@ -214,7 +214,11 @@ impl WebHostedService {
         let stop = request.stop.as_deref();
         match request.kind {
             WebListenKind::ServerHandle => {
-                crate::http_server::server_blocking::serve_server_handle(self, &request.address, stop)
+                crate::http_server::server_blocking::serve_server_handle(
+                    self,
+                    &request.address,
+                    stop,
+                )
             }
             WebListenKind::LegacyStdnet => {
                 let Some((vm, metadata)) = self.legacy_parts() else {
@@ -276,23 +280,26 @@ mod port_tests {
         let mut metadata = HttpProgramMetadata::default();
         metadata.routes = routes
             .iter()
-            .map(|(m, p, f)| crate::vm::host_capabilities::http_service::messages::HttpRoute {
-                method: m.to_string(),
-                path: p.to_string(),
-                fn_name: f.to_string(),
-            })
+            .map(
+                |(m, p, f)| crate::vm::host_capabilities::http_service::messages::HttpRoute {
+                    method: m.to_string(),
+                    path: p.to_string(),
+                    fn_name: f.to_string(),
+                },
+            )
             .collect();
         WebHostedService::from_legacy_parts(vm, Arc::new(metadata))
     }
 
     #[test]
     fn port_rejects_business_routes_on_the_control_plane() {
-        let service = legacy_service(&[
-            ("GET", "/value", "value"),
-            ("POST", "/__auto/evil", "evil"),
-        ]);
+        let service =
+            legacy_service(&[("GET", "/value", "value"), ("POST", "/__auto/evil", "evil")]);
         let err = service
-            .check_listen(&WebListenRequest::new("127.0.0.1:0", WebListenKind::ServerHandle))
+            .check_listen(&WebListenRequest::new(
+                "127.0.0.1:0",
+                WebListenKind::ServerHandle,
+            ))
             .unwrap_err();
         assert_eq!(
             err,
@@ -311,7 +318,10 @@ mod port_tests {
             WebPortError::EmptyAddress
         );
         assert!(service
-            .check_listen(&WebListenRequest::new("127.0.0.1:8080", WebListenKind::ServerHandle))
+            .check_listen(&WebListenRequest::new(
+                "127.0.0.1:8080",
+                WebListenKind::ServerHandle
+            ))
             .is_ok());
     }
 
@@ -323,7 +333,10 @@ mod port_tests {
         assert!(!service.is_live());
         // 消费后再驱动：命名拒绝（不再触达任何引擎面）。
         let err = service
-            .listen_blocking(WebListenRequest::new("127.0.0.1:0", WebListenKind::ServerHandle))
+            .listen_blocking(WebListenRequest::new(
+                "127.0.0.1:0",
+                WebListenKind::ServerHandle,
+            ))
             .unwrap_err();
         assert!(err.to_string().contains("web.port/owner-consumed"));
         assert!(service.into_legacy_parts().is_none());

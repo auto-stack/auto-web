@@ -5,8 +5,8 @@
 //! 中立受检端口类型（[`WebHostedService`]），不再暴露 `Rc<AutoVM>`/
 //! 旧 native 签名；core 的 legacy `HttpServiceHost` trait 实现是桥接
 //! 适配器，内部经同一端口准入面。
-use crate::*;
 use crate::web_host_port::{WebHostedService, WebListenKind, WebListenRequest};
+use crate::*;
 use auto_lang_core::vm::host_capabilities::http_service::{
     self, BlockingListenerKind, HttpServiceFuture, HttpServiceHost, HttpVmOwner, VmHttpBridge,
 };

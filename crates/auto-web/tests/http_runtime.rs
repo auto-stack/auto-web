@@ -222,8 +222,8 @@ fn phase_port_retains_installed_upload_limit_snapshot() {
 // ---------------------------------------------------------------------------
 mod ace_av_p983 {
     use super::*;
-    use ace_av_core::platform_io::Win32PlatformIo;
     use ace_av_core::av::{CancelFlag, ExecLimits};
+    use ace_av_core::platform_io::Win32PlatformIo;
     use std::sync::Arc;
 
     fn grants() -> Vec<String> {
@@ -237,16 +237,23 @@ mod ace_av_p983 {
         ]
     }
 
-    fn compile_fixture(port: u16, data_root: &std::path::Path) -> ace_av::console_host::ConsoleProgram {
+    fn compile_fixture(
+        port: u16,
+        data_root: &std::path::Path,
+    ) -> ace_av::console_host::ConsoleProgram {
         let template = include_str!("fixtures/ace-p983/av-service.at");
-        let data_root_text = data_root.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        let data_root_text = data_root
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
         let source = template
             .replace("{port}", &port.to_string())
             .replace("{data_root}", &data_root_text);
         ace_av::console_host::compile(&source, "d_main").unwrap_or_else(|e| {
-            panic!("compile AV fixture: {e:#?}
+            panic!(
+                "compile AV fixture: {e:#?}
 --- source ---
-{source}")
+{source}"
+            )
         })
     }
 
@@ -257,7 +264,9 @@ mod ace_av_p983 {
 
     fn raw_request(port: u16, request: &str) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
         socket.set_nodelay(true).unwrap();
         socket.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
@@ -299,7 +308,13 @@ mod ace_av_p983 {
             let mut limits = ExecLimits::default();
             limits.wall = Duration::from_secs(30);
             let (out, _trace, _summary) = program
-                .run_platform(&grants(), &limits, &CancelFlag::new(false), None, &mut backend)
+                .run_platform(
+                    &grants(),
+                    &limits,
+                    &CancelFlag::new(false),
+                    None,
+                    &mut backend,
+                )
                 .expect("run AV service");
             match out {
                 ace_av_core::contract::ExecOutcome::Success {
@@ -340,9 +355,15 @@ mod ace_av_p983 {
         assert_eq!(body_of(&response), r#"{"ok":true,"err":"","value":200}"#);
         // 大整数不损：到 i32 全宽边界 2147483647 的精确 JSON。
         let response = post(port, "/counter/add", r#"{"delta":2147483000}"#);
-        assert_eq!(body_of(&response), r#"{"ok":true,"err":"","value":2147483200}"#);
+        assert_eq!(
+            body_of(&response),
+            r#"{"ok":true,"err":"","value":2147483200}"#
+        );
         let response = post(port, "/counter/add", r#"{"delta":447}"#);
-        assert_eq!(body_of(&response), r#"{"ok":true,"err":"","value":2147483647}"#);
+        assert_eq!(
+            body_of(&response),
+            r#"{"ok":true,"err":"","value":2147483647}"#
+        );
         // 独立 DB 观察：数据根文件由测试直接读回（不经服务）。
         assert_eq!(
             std::fs::read_to_string(data_root.join("counter.txt")).unwrap(),
@@ -386,14 +407,20 @@ mod ace_av_p983 {
             std::thread::sleep(Duration::from_millis(20));
         }
         cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(server.join().expect("AV server thread"), "expected Cancelled outcome");
+        assert!(
+            server.join().expect("AV server thread"),
+            "expected Cancelled outcome"
+        );
         // 取消后端口释放（可重绑）。
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if TcpListener::bind(("127.0.0.1", port)).is_ok() {
                 break;
             }
-            assert!(Instant::now() < deadline, "port never released after cancel");
+            assert!(
+                Instant::now() < deadline,
+                "port never released after cancel"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }

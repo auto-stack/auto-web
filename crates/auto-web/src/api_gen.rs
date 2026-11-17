@@ -342,7 +342,11 @@ fn generate_rust_server(
     // 子集门在一切工件写入前执行——域外/子集外具名拒绝且零写入（坏源
     // 保旧工程由早退保证）；默认不设该 env 时本道完全不激活。
     let ace_emit = if crate::ace_a2r_lane::engine_is_ace() {
-        Some(ace_lane_gate_and_emit(api_module, root_dir, &frozen_sources[0].1)?)
+        Some(ace_lane_gate_and_emit(
+            api_module,
+            root_dir,
+            &frozen_sources[0].1,
+        )?)
     } else {
         None
     };
@@ -5370,7 +5374,11 @@ fn ace_lane_gate_and_emit(
     let emit = crate::ace_a2r_lane::emit_api_module(api_content)?;
     // 覆盖核对：发射函数逐一覆盖端点（端点门与发射产物独立核对）。
     for endpoint in &api_module.endpoints {
-        if !emit.functions.iter().any(|f| f.source_name == endpoint.fn_name) {
+        if !emit
+            .functions
+            .iter()
+            .any(|f| f.source_name == endpoint.fn_name)
+        {
             return Err(format!(
                 "ace lane: emitted module has no function for endpoint `{}` (internal inconsistency)",
                 endpoint.fn_name
@@ -5393,7 +5401,11 @@ fn generate_ace_api_rs(
     s.push_str("use axum::response::{IntoResponse, Response};\n");
     s.push_str("use crate::generated_ace;\n\n");
     for endpoint in &api_module.endpoints {
-        let Some(f) = emit.functions.iter().find(|f| f.source_name == endpoint.fn_name) else {
+        let Some(f) = emit
+            .functions
+            .iter()
+            .find(|f| f.source_name == endpoint.fn_name)
+        else {
             continue; // ace_lane_gate_and_emit 已拒绝未覆盖形态
         };
         s.push_str(&format!(
