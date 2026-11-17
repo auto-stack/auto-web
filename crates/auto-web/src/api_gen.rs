@@ -338,6 +338,14 @@ fn generate_rust_server(
     let frozen_sources = generation_source_snapshot(root_dir)?;
     let parsed = try_full_parse(&frozen_sources[0].1);
     let api_module = parsed.as_ref().unwrap_or(api_module);
+    // PLAN-983 B-PROOF（A2R 腿）：显式 ACE 引擎道（AUTO_WEB_A2R_ENGINE=ace）。
+    // 子集门在一切工件写入前执行——域外/子集外具名拒绝且零写入（坏源
+    // 保旧工程由早退保证）；默认不设该 env 时本道完全不激活。
+    let ace_emit = if crate::ace_a2r_lane::engine_is_ace() {
+        Some(ace_lane_gate_and_emit(api_module, root_dir, &frozen_sources[0].1)?)
+    } else {
+        None
+    };
     // Freeze actual selections and emitted body references before creating artifacts.
     let assembly = generated_api_assembly(root_dir, api_module)?;
     // Output to shared workspace at <ws>/{name}-{id8}-back/ (PLAN-910
@@ -554,7 +562,7 @@ fn generate_rust_server(
     // db-covered route B and primary-type paths are untouched (zero regression
     // anchors); transpile failure falls back to the skeleton unchanged.
     let mut api_impl_active = false;
-    if primary_type_name_pub(api_module).is_none() && !has_db {
+    if primary_type_name_pub(api_module).is_none() && !has_db && ace_emit.is_none() {
         let api_at = root_dir.join("src").join("back").join("api.at");
         if let Ok(content) = std::fs::read_to_string(&api_at) {
             let stripped: String = content
@@ -604,6 +612,19 @@ fn generate_rust_server(
             api_rs = borrow_string_module_call_args(&api_rs, &m_source, &marker);
         }
     }
+    // PLAN-983 B-PROOF（A2R 腿）：ACE 道覆写 api.rs——handler 全部委派到
+    // `generated_ace`（a2x record-text 发射产物），并把两个 a2x 模块落进
+    // 生成 crate；上行 legacy 流水（api_impl/db/伴生）已被子集门保证为
+    // 空转，此处只替换标量服务骨架。
+    let api_rs = if let Some(emit) = &ace_emit {
+        write_generated(&src_dir.join("a2x_runtime.rs"), &emit.runtime_rs)
+            .map_err(|e| format!("Failed to write a2x_runtime.rs: {}", e))?;
+        write_generated(&src_dir.join("generated_ace.rs"), &emit.generated_rs)
+            .map_err(|e| format!("Failed to write generated_ace.rs: {}", e))?;
+        generate_ace_api_rs(api_module, emit)
+    } else {
+        api_rs
+    };
     write_generated(&src_dir.join("api.rs"), &api_rs)
         .map_err(|e| format!("Failed to write api.rs: {}", e))?;
 
@@ -765,6 +786,11 @@ fn generate_rust_server(
     // image endpoints call, Plan 547), otherwise the build dies with E0432.
     if companion_uses_image {
         main_rs.push_str(IMAGE_HOST_MODULE_SHIM);
+    }
+    // PLAN-983 B-PROOF（A2R 腿）：声明 a2x 双模块（runtime + 发射函数），
+    // 供 api.rs 的 `crate::generated_ace::*`/`crate::a2x_runtime::*` 解析。
+    if ace_emit.is_some() {
+        main_rs = format!("mod a2x_runtime;\nmod generated_ace;\n{}", main_rs);
     }
     write_generated(&src_dir.join("main.rs"), &main_rs)
         .map_err(|e| format!("Failed to write main.rs: {}", e))?;
@@ -5281,6 +5307,111 @@ fn generate_main_rs(
     s.push_str("        }\n");
     s.push_str("    }\n");
     s.push_str("}\n");
+    s
+}
+
+// ============================================================================
+// PLAN-983 B-PROOF（A2R 腿）：ACE A2R 生成道——显式引擎选择 + 子集具名拒绝。
+// ============================================================================
+
+/// 子集门 + 发射（`AUTO_WEB_A2R_ENGINE=ace` 时调用；任何拒绝都不写工件）。
+fn ace_lane_gate_and_emit(
+    api_module: &auto_lang_core::api::ApiModule,
+    root_dir: &Path,
+    api_content: &str,
+) -> AutoResult<crate::ace_a2r_lane::AceA2rEmit> {
+    use auto_lang_core::api::contract::ResponseKind;
+    // 门 1：端点形态——零参 + int/str/bool 返回 + 普通 JSON 响应。
+    for endpoint in &api_module.endpoints {
+        let ret = endpoint.return_type.trim();
+        if !endpoint.params.is_empty() {
+            return Err(format!(
+                "ace lane: endpoint `{}` has parameters — outside the A-slice zero-param subset (B/GENERATED widens)",
+                endpoint.fn_name
+            )
+            .into());
+        }
+        if !matches!(ret, "int" | "str" | "bool") {
+            return Err(format!(
+                "ace lane: endpoint `{}` returns `{}` — outside the A-slice {{int,str,bool}} subset (B/GENERATED widens)",
+                endpoint.fn_name, ret
+            )
+            .into());
+        }
+        if ResponseKind::from_return_identity(ret, &api_module.types) != ResponseKind::Json {
+            return Err(format!(
+                "ace lane: endpoint `{}` has a non-JSON response kind — outside the A-slice subset",
+                endpoint.fn_name
+            )
+            .into());
+        }
+    }
+    // 门 2：工程形态——无 db.at、无伴生 .at 模块（store/db/伴生留旧道 =
+    // B/GENERATED 范围；A 道不混两代表面）。
+    let back_dir = root_dir.join("src").join("back");
+    if back_dir.join("db.at").exists() {
+        return Err(
+            "ace lane: project has src/back/db.at — store/db stays on the legacy lane in A (B/GENERATED migrates it)"
+                .into(),
+        );
+    }
+    for entry in std::fs::read_dir(&back_dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("at")
+            && path.file_stem().and_then(|s| s.to_str()) != Some("api")
+        {
+            return Err(format!(
+                "ace lane: companion module {} stays on the legacy lane in A (B/GENERATED migrates it)",
+                path.display()
+            )
+            .into());
+        }
+    }
+    let emit = crate::ace_a2r_lane::emit_api_module(api_content)?;
+    // 覆盖核对：发射函数逐一覆盖端点（端点门与发射产物独立核对）。
+    for endpoint in &api_module.endpoints {
+        if !emit.functions.iter().any(|f| f.source_name == endpoint.fn_name) {
+            return Err(format!(
+                "ace lane: emitted module has no function for endpoint `{}` (internal inconsistency)",
+                endpoint.fn_name
+            )
+            .into());
+        }
+    }
+    Ok(emit)
+}
+
+/// ACE 道 api.rs：全部 handler 委派 `generated_ace`（A2xResult 编组：
+/// Ok → JSON 值（Str 显式释放），Err → 具名 trap 500）。
+fn generate_ace_api_rs(
+    api_module: &auto_lang_core::api::ApiModule,
+    emit: &crate::ace_a2r_lane::AceA2rEmit,
+) -> String {
+    let mut s = String::from(
+        "// PLAN-983: ACE A2R lane — handlers delegate to generated_ace (a2x record-text emit).\n",
+    );
+    s.push_str("use axum::response::{IntoResponse, Response};\n");
+    s.push_str("use crate::generated_ace;\n\n");
+    for endpoint in &api_module.endpoints {
+        let Some(f) = emit.functions.iter().find(|f| f.source_name == endpoint.fn_name) else {
+            continue; // ace_lane_gate_and_emit 已拒绝未覆盖形态
+        };
+        s.push_str(&format!(
+            "pub async fn {}() -> Response {{\n    match generated_ace::{}() {{\n",
+            endpoint.fn_name, f.rust_name
+        ));
+        match f.ret {
+            crate::ace_a2r_lane::AceA2rRet::StrOwned => s.push_str(
+                "        Ok(mut v) => {\n            let text = v.as_str().to_string();\n            crate::a2x_runtime::a2x_str_free(&mut v);\n            axum::Json(serde_json::json!(text)).into_response()\n        }\n",
+            ),
+            _ => s.push_str(
+                "        Ok(v) => axum::Json(serde_json::json!(v)).into_response(),\n",
+            ),
+        }
+        s.push_str(
+            "        Err(t) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({\"error\": format!(\"ace trap: {}\", t.name())}))).into_response(),\n    }\n}\n\n",
+        );
+    }
     s
 }
 

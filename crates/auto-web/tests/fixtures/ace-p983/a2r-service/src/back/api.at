@@ -1,0 +1,12 @@
+// PLAN-983 B-PROOF（A2R 腿）：ACE A2R 生成道的原工程 fixture。
+// 同源语义：value=890（http_generation 原工程值）、nonce=独立正文、
+// big=i32 全宽边界（大整数 JSON 不损）。显式 return 是 A 切片子集契约
+// （裸尾表达式不在 ACE source profile 内）。
+#[api(method = "GET", path = "/value")]
+pub fn value() int { return 890 }
+
+#[api(method = "GET", path = "/nonce")]
+pub fn nonce() str { return "p983-ace-a2r-service" }
+
+#[api(method = "GET", path = "/big")]
+pub fn big() int { return 2147483647 }

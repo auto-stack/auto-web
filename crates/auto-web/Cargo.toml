@@ -34,6 +34,12 @@ regex="1"
 semver="1"
 sha2="0.10"
 
+# PLAN-983 B-PROOF（A2R 腿）：ACE 前门 + 语义视图 + a2x-rust 发射——生成
+# 道只用发射侧（解释器 ace-av 保持 dev-only）。显式引擎选择，无静默回退。
+ace-core = { path = "../../../auto-lang/experimental/ace/crates/core" }
+ace-a2x-core = { path = "../../../auto-lang/experimental/ace/crates/a2x-core" }
+ace-a2x-rust = { path = "../../../auto-lang/experimental/ace/crates/a2x-rust" }
+
 [features]
 # PLAN-901：语言仓 test-http-e2e feature 拍平退役——Core HTTP helper 转
 # 常驻可见；本 Web 域 feature 名保留（auto-api-gen/auto-man/CI 入口仍以
@@ -45,3 +51,7 @@ test-http-e2e = []
 auto-lang-core = { path="../../../auto-lang/crates/auto-lang-core" }
 tempfile="3"
 blake3="1.5"
+# PLAN-983 B-PROOF（AV 腿）：真 AV 服务 runner（net974 同款入口，测试侧；
+# 生产路径不走解释器——AVSERVICE 批次再议执行宿主形态）。
+ace-av = { path = "../../../auto-lang/experimental/ace/crates/av" }
+ace-av-core = { path = "../../../auto-lang/experimental/ace/crates/av-core" }

@@ -54,6 +54,10 @@ pub use web_host_port::{
     CONTROL_PLANE_PREFIX,
 };
 
+/// PLAN-983 B-PROOF（A2R 腿）：沿公开 generate_api 的 ACE A2R 发射道
+/// （显式 `AUTO_WEB_A2R_ENGINE=ace` 选择；子集外具名拒绝，无静默回退）。
+pub mod ace_a2r_lane;
+
 #[cfg(test)]
 pub(crate) fn test_language_root() -> std::path::PathBuf {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
