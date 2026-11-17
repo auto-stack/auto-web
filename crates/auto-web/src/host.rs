@@ -1,5 +1,12 @@
 //! Explicit Web host composition for the language SDK.
+//!
+//! PLAN-983 B-PORT：本 crate 的公共组合面（[`listen_borrowed`] /
+//! [`serve_owned`] / `http_server_handle::serve_server_handle`）只用
+//! 中立受检端口类型（[`WebHostedService`]），不再暴露 `Rc<AutoVM>`/
+//! 旧 native 签名；core 的 legacy `HttpServiceHost` trait 实现是桥接
+//! 适配器，内部经同一端口准入面。
 use crate::*;
+use crate::web_host_port::{WebHostedService, WebListenKind, WebListenRequest};
 use auto_lang_core::vm::host_capabilities::http_service::{
     self, BlockingListenerKind, HttpServiceFuture, HttpServiceHost, HttpVmOwner, VmHttpBridge,
 };
@@ -18,14 +25,33 @@ impl HttpServiceHost for WebHttpServiceHost {
         metadata: Arc<http_service::messages::HttpProgramMetadata>,
         kind: BlockingListenerKind,
     ) -> AutoResult<()> {
-        listen_borrowed(vm, address, metadata, kind, None)
+        // 签名由 core 的 legacy trait 固定；实现先过中立端口的静态受检
+        // 准入（控制面冲突/空地址），再走 legacy 借用监听臂。
+        let routes: Vec<crate::web_host_port::WebRouteDecl> = metadata
+            .routes
+            .iter()
+            .map(|r| crate::web_host_port::WebRouteDecl::new(&r.method, &r.path, &r.fn_name))
+            .collect();
+        WebHostedService::admit(
+            &routes,
+            &WebListenRequest::new(address, WebListenKind::from(kind)),
+        )
+        .map_err(crate::error::AutoError::from)?;
+        listen_borrowed_legacy(vm, address, metadata, kind, None)
     }
 }
 pub fn install_http_service_host_if_absent() -> bool {
     http_service::install_process_http_service_host_if_absent(Arc::new(WebHttpServiceHost))
 }
-/// Run a borrowed listener on its existing VM thread; optional stop is embedding-owned.
-pub fn listen_borrowed(
+
+/// PLAN-983 B-PORT：中立受检端口的公共阻塞监听入口（按借用 owner；
+/// owner 线程/取消/资源语义由端口持有并原样保留）。
+pub fn listen_borrowed(service: &WebHostedService, request: WebListenRequest) -> AutoResult<()> {
+    service.listen_blocking(request)
+}
+
+/// Legacy 桥（crate 内）：core trait 的借用 VM 面到既有监听实现的适配。
+fn listen_borrowed_legacy(
     vm: &vm::engine::AutoVM,
     address: &str,
     metadata: Arc<http_service::messages::HttpProgramMetadata>,
@@ -34,7 +60,7 @@ pub fn listen_borrowed(
 ) -> AutoResult<()> {
     let result = match kind {
         BlockingListenerKind::ServerHandle => {
-            http_server::server_blocking::serve_server_handle(vm, address, metadata, stop)
+            http_server::server_blocking::serve_server_handle_legacy(vm, address, metadata, stop)
         }
         BlockingListenerKind::LegacyStdnet => {
             http_server::server_legacy::serve_legacy_stdnet(vm, address, metadata, stop)
@@ -42,15 +68,20 @@ pub fn listen_borrowed(
     };
     result.map_err(|e| error::AutoError::Msg(format!("{e:?}")))
 }
-/// Explicit embedding assembly with an owned stop receiver and transport settings.
-/// The framework owns network/log completion; the VM stays local.
+
+/// Explicit embedding assembly with an owned stop receiver and transport
+/// settings. The framework owns network/log completion; the engine stays
+/// behind the neutral checked port (single consumption enforced).
 pub async fn serve_owned(
-    owner: HttpVmOwner,
+    service: WebHostedService,
     address: &str,
     config: http_transport::TransportConfig,
     shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> AutoResult<()> {
-    let (vm, metadata) = owner.into_local_parts();
+    let mut service = service;
+    let Some((vm, metadata)) = service.into_legacy_parts() else {
+        return Err(crate::web_host_port::WebPortError::OwnerAlreadyConsumed.into());
+    };
     http_server::with_owner_metadata(
         metadata,
         http_server::serve_with(vm, address, config, shutdown),
@@ -59,8 +90,12 @@ pub async fn serve_owned(
 }
 async fn serve_activated(owner: HttpVmOwner) -> AutoResult<()> {
     let (vm, metadata) = owner.into_local_parts();
-    let routes: Vec<_> = metadata
-        .routes
+    // PLAN-983 B-PORT：激活即建中立受检端口——控制面冲突等装配诊断
+    // 由端口统一拒绝（与端口前同一拒绝语义/消息形态）；内部执行沿
+    // 既有 legacy 面，owner 线程模型不变。
+    let port = WebHostedService::from_legacy_parts(vm.clone(), metadata.clone());
+    let routes: Vec<_> = port
+        .routes()
         .iter()
         .map(|r| (r.method.clone(), r.path.clone(), r.fn_name.clone()))
         .collect();
@@ -80,18 +115,13 @@ async fn serve_activated(owner: HttpVmOwner) -> AutoResult<()> {
             .transpose()?;
         if let Some(svc) = configured {
             // PLAN-736 T-05/AC-02：业务路由占用 /__auto/* 控制面 = 装配诊断
-            // （非零退出；不静默遮蔽控制面）。
-            let control_conflicts: Vec<&str> = routes
-                .iter()
-                .map(|r| r.1.as_str())
-                .filter(|p| p.starts_with("/__auto/"))
-                .collect();
-            if !control_conflicts.is_empty() {
-                return Err(crate::error::AutoError::Msg(format!(
-                    "http service: business routes conflict with the reserved control plane: {:?}",
-                    control_conflicts
-                )));
-            }
+            // （非零退出；不静默遮蔽控制面）。PLAN-983 B-PORT：检查经中立
+            // 端口 `check_listen`（配置臂地址非空，等价覆盖原判定）。
+            port.check_listen(&WebListenRequest::new(
+                format!("{}:{}", svc.listen_addr, svc.listen_port),
+                WebListenKind::ServerHandle,
+            ))
+            .map_err(crate::error::AutoError::from)?;
             let addr = format!("{}:{}", svc.listen_addr, svc.listen_port);
             let runtime =
                 std::sync::Arc::new(crate::http_service_config::ServiceRuntime::new(svc.clone()));
@@ -119,12 +149,12 @@ async fn serve_activated(owner: HttpVmOwner) -> AutoResult<()> {
         let addr = format!("0.0.0.0:{}", port);
         eprintln!(
             "[HTTP] Auto-starting server with {} route(s) on {}",
-            routes.len(),
-            addr
+            routes.len(), addr
         );
 
         crate::http_server::serve_async(vm, &addr).await?;
 
         Ok(())
-    }).await
+    })
+    .await
 }

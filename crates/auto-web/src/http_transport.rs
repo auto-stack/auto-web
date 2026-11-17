@@ -23,6 +23,11 @@
 //! (408), in-flight queue `AUTO_HTTP_MAX_INFLIGHT` (default 64, 503 +
 //! `Retry-After` when full), reply wait `AUTO_HTTP_REQUEST_TIMEOUT_MS`
 //! (default 30 s, 503), graceful drain 10 s.
+//!
+//! PLAN-983 B-PORT 冻结面：本模块的公共类型/签名已经是后端中立的
+//! （`TransportConfig` 及以下全部网络面不含任何引擎类型）；引擎耦合
+//! 仅为文档性拓扑说明（`!Send` VM 留 owner 线程）。公共组合入口见
+//! [`crate::web_host_port`]（中立受检端口）。
 
 use std::net::SocketAddr;
 use std::time::Duration;

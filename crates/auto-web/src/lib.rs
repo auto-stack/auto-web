@@ -46,6 +46,14 @@ pub use host::{
     install_http_service_host_if_absent, listen_borrowed, serve_owned, WebHttpServiceHost,
 };
 
+/// PLAN-983 B-PORT：后端中立、受检的 Web 宿主端口（公共组合面唯一
+/// 词汇；legacy AutoVM 是端口后的内部适配器臂）。
+pub mod web_host_port;
+pub use web_host_port::{
+    WebHostedService, WebListenKind, WebListenRequest, WebPortError, WebRouteDecl,
+    CONTROL_PLANE_PREFIX,
+};
+
 #[cfg(test)]
 pub(crate) fn test_language_root() -> std::path::PathBuf {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

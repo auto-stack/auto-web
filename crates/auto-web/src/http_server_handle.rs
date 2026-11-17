@@ -1,14 +1,34 @@
 //! Synchronous server-handle runtime, single source for both legacy entry names.
 //! Core's language shim only selects an explicitly installed service host.
+//!
+//! PLAN-983 B-PORT: the public entry is typed against the backend-neutral
+//! checked port ([`crate::web_host_port::WebHostedService`]); the legacy
+//! `AutoVM` execution stays a private adapter arm behind that port.
 use crate::vm::engine::{AutoVM, VMError};
 use crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata;
+use crate::web_host_port::{WebHostedService, WebListenKind, WebListenRequest};
 use std::sync::{atomic::AtomicBool, Arc};
 
-/// Run on the borrowed VM's existing owner thread. The optional stop signal is
-/// used by bounded embedding probes; the controller wakes accept with a socket.
-/// It is not a slow-body cancellation or graceful-drain guarantee.
+/// Neutral port entry: run on the hosted service's existing owner thread.
+/// The optional stop signal is used by bounded embedding probes; the
+/// controller wakes accept with a socket. It is not a slow-body
+/// cancellation or graceful-drain guarantee.
 pub fn serve_server_handle(
-    vm: &AutoVM,
+    service: &WebHostedService,
+    addr: &str,
+    stop: Option<&AtomicBool>,
+) -> crate::AutoResult<()> {
+    service.check_listen(&WebListenRequest::new(addr, WebListenKind::ServerHandle))?;
+    let Some((vm, metadata)) = service.legacy_parts() else {
+        return Err(crate::web_host_port::WebPortError::OwnerAlreadyConsumed.into());
+    };
+    super::with_owner_metadata_sync(metadata, || serve_inner(&vm, addr, stop))
+        .map_err(|e| crate::error::AutoError::Msg(format!("{e:?}")))
+}
+
+/// Legacy adapter arm (crate-internal): borrowed VM + explicit metadata.
+pub(crate) fn serve_server_handle_legacy(
+    vm: &crate::vm::engine::AutoVM,
     addr: &str,
     metadata: Arc<HttpProgramMetadata>,
     stop: Option<&AtomicBool>,
