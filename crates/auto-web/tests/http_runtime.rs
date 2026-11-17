@@ -425,3 +425,160 @@ mod ace_av_p983 {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// PLAN-983 B-AVSERVICE：AV 真服务执行臂——既有 axum/hyper transport 原样，
+// handler 经文件通道在 ACE AV 上执行（每请求一次 run_platform）。真实
+// TCP 消费、隔离 DB 写读、断连、404、shutdown 端口释放。
+// ---------------------------------------------------------------------------
+mod av_service_p983 {
+    use super::*;
+
+    fn get(port: u16, path: &str) -> String {
+        raw_request(
+            port,
+            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+    }
+
+    fn post(port: u16, path: &str, body: &str) -> String {
+        raw_request(
+            port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        )
+    }
+
+    fn raw_request(port: u16, request: &str) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket.set_nodelay(true).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn av_service_engine_serves_axum_transport_over_real_tcp() {
+        use std::future::Future;
+        let dir = tempfile::tempdir().unwrap();
+        let data_root = dir.path().join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        let template = include_str!("fixtures/ace-p983/av-runtime-service.at");
+        let data_root_text = data_root.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        let source = template.replace("{data_root}", &data_root_text);
+        let engine = auto_web::av_service::AvServiceEngine::new(&source, dir.path())
+            .expect("compile + resident AV service");
+        // 路由抽取：4 条 #[api] 声明进入宿主侧路由表。
+        assert_eq!(engine.routes().len(), 4, "{:?}", engine.routes());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut config = auto_web::http_transport::TransportConfig::from_env();
+        config.service = None;
+        config.shutdown_drain = Duration::from_millis(200);
+        let (stop, shutdown_rx) = tokio::sync::watch::channel(false);
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async move {
+            let addr = format!("127.0.0.1:{port}");
+            let mut service = Box::pin(auto_web::http_server::serve_av(
+                engine,
+                &addr,
+                config,
+                shutdown_rx,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(service.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "av service never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // 客户端在阻塞线程池驱动；owner loop（本线程 LocalSet）持续
+            // 被 select 轮询，二者互不饿死。
+            let client = tokio::task::spawn_blocking(move || {
+                // 原工程路由语义 + 独立 expected（真实 TCP）。
+                let response = get(port, "/value");
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "200");
+                // 写 DB 再读：add(7) → get → add(3) → double → get。
+                let response = post(port, "/counter/add", r#"{"delta":7}"#);
+                assert_eq!(
+                    response.split_once("\r\n\r\n").unwrap().1,
+                    r#"{"ok":true,"err":"","value":7}"#,
+                    "{response}"
+                );
+                let response = get(port, "/counter/get");
+                assert!(
+                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":7"#),
+                    "{response}"
+                );
+                let response = post(port, "/counter/add", r#"{"delta":3}"#);
+                assert!(
+                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":10"#),
+                    "{response}"
+                );
+                let response = post(port, "/counter/double", "{}");
+                assert!(
+                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":20"#),
+                    "{response}"
+                );
+                // 请求间状态精确（并发到达经 owner 串行执行，不串上下文）。
+                let response = post(port, "/counter/add", r#"{"delta":100}"#);
+                assert!(
+                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":120"#),
+                    "{response}"
+                );
+                // 断连：半请求后关闭——不触业务状态，服务继续。
+                let mut partial = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                partial.write_all(b"GET /counter/get HTT").unwrap();
+                drop(partial);
+                std::thread::sleep(Duration::from_millis(50));
+                let response = get(port, "/counter/get");
+                assert!(
+                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":120"#),
+                    "disconnect must not touch business state: {response}"
+                );
+                // 未知路由：与 legacy 预处理 404 同形（空体 + 请求 id 头）。
+                let response = get(port, "/bogus");
+                assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+                assert!(response.to_ascii_lowercase().contains("x-request-id"), "{response}");
+                assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "");
+                port
+            });
+            let client_port = tokio::select! {
+                port = client => port.expect("av service client"),
+                _ = &mut service => panic!("av service exited before the client finished"),
+            };
+            // 独立 DB 观察：数据根文件由测试直读（不经服务）。
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("data/counter.txt")).unwrap(),
+                "120"
+            );
+            // shutdown：外部停止 → 排水 → 端口释放 + service 完结。
+            stop.send(true).unwrap();
+            service.await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "port never released after shutdown");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+}

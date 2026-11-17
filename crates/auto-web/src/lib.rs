@@ -58,6 +58,10 @@ pub use web_host_port::{
 /// （显式 `AUTO_WEB_A2R_ENGINE=ace` 选择；子集外具名拒绝，无静默回退）。
 pub mod ace_a2r_lane;
 
+/// PLAN-983 B-AVSERVICE：ACE AV 真服务执行器（文件通道形态；transport
+/// 原样，AV 臂同步完成）。入口 `http_server::serve_av`。
+pub mod av_service;
+
 #[cfg(test)]
 pub(crate) fn test_language_root() -> std::path::PathBuf {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -1,0 +1,405 @@
+// PLAN-983 B-AVSERVICE：AV 真服务运行时 fixture（文件通道形态）。
+//
+// 与 A 腿（av-service.at，AV 自持 TCP listener）不同：本程序是
+// auto-web 既有 axum/hyper transport 后的**执行引擎**——每请求一次
+// 运行：从 {scratch}/p983-req.txt 读原始 HTTP 请求字节（#[api] 声明仅供宿主路由抽取——引擎构造时剥除后再交 console 前门）（transport 已
+// 完成真实网络收发），路由派发 member-delivery/b API 面语义，把原始
+// HTTP 响应字节写入 {scratch}/p983-resp.txt，main 返回 0。
+//
+// 状态：counter.txt 持久化于隔离数据根（{data_root} 由测试注入）；每
+// 请求 open→read/write→close——与 AV 平台台账"每调用强制关句柄"纪律
+// 天然兼容（跨请求状态在磁盘）。{scratch} 由引擎注入。
+
+#[api(method = "GET", path = "/value")]
+fn api_value() int { return 0 }
+
+#[api(method = "GET", path = "/counter/get")]
+fn api_counter_get() int { return 0 }
+
+#[api(method = "POST", path = "/counter/add")]
+fn api_counter_add() int { return 0 }
+
+#[api(method = "POST", path = "/counter/double")]
+fn api_counter_double() int { return 0 }
+
+fn digit_of(d int) Str {
+    if d == 0 { return "0" }
+    if d == 1 { return "1" }
+    if d == 2 { return "2" }
+    if d == 3 { return "3" }
+    if d == 4 { return "4" }
+    if d == 5 { return "5" }
+    if d == 6 { return "6" }
+    if d == 7 { return "7" }
+    if d == 8 { return "8" }
+    return "9"
+}
+
+fn int_to_str(v int) Str {
+    if v == 0 { return "0" }
+    var n = v
+    var out Str = ""
+    for n > 0 {
+        let d = n - (n / 10) * 10
+        out = digit_of(d) + out
+        n = n / 10
+    }
+    return out
+}
+
+fn counter_path() Str {
+    return "{data_root}/counter.txt"
+}
+
+fn stage_ascii_w16(path Str, region int) int {
+    let n = path.len()
+    var i = 0
+    for i < n {
+        let cp = path.char_at(i).to_codepoint()
+        let _a = mem_write_u8(region, i * 2, cp % 256)
+        let _b = mem_write_u8(region, i * 2 + 1, cp / 256)
+        i = i + 1
+    }
+    return n
+}
+
+fn open_counter(flags int) int {
+    let region = mem_alloc(256)
+    let units = stage_ascii_w16(counter_path(), region)
+    let h = file_open_w16(region, 0, units, flags)
+    let _f = mem_free(region)
+    return h
+}
+
+fn read_counter() int {
+    let h = open_counter(1)
+    if h <= 0 { return 0 }
+    let region = mem_alloc(64)
+    var total = 0
+    for total < 64 {
+        let n = file_read_some(h, region, total, 64 - total)
+        if n <= 0 { break }
+        total = total + n
+    }
+    let _c = file_close(h)
+    var value = 0
+    var i = 0
+    for i < total {
+        let b = mem_read_u8(region, i)
+        if b >= 48 {
+            if b <= 57 {
+                value = value * 10 + (b - 48)
+            }
+        }
+        i = i + 1
+    }
+    let _f = mem_free(region)
+    return value
+}
+
+fn write_counter(v int) int {
+    let h = open_counter(14)
+    if h <= 0 { return h }
+    let region = mem_alloc(64)
+    var idx = 0
+    var n = v
+    if n == 0 {
+        let _z = mem_write_u8(region, 0, 48)
+        idx = 1
+    }
+    for n > 0 {
+        let d = n - (n / 10) * 10
+        let _u = mem_write_u8(region, idx, 48 + d)
+        idx = idx + 1
+        n = n / 10
+    }
+    var a = 0
+    var b = idx - 1
+    for a < b {
+        let t = mem_read_u8(region, a)
+        let _u1 = mem_write_u8(region, a, mem_read_u8(region, b))
+        let _u2 = mem_write_u8(region, b, t)
+        a = a + 1
+        b = b - 1
+    }
+    let w = file_write_some(h, region, 0, idx)
+    let _c = file_close(h)
+    let _f = mem_free(region)
+    return w
+}
+
+// 响应写出：ASCII 响应文本逐码点 staged 到 region 再写文件（fixture
+// 响应域=纯 ASCII：状态行/JSON 头/CounterResult 体）。
+fn write_response_text(status Str, body Str) int {
+    let head Str = "HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+    let tail Str = "\r\nConnection: close\r\n\r\n"
+    let text Str = head + int_to_str(body.len_bytes()) + tail + body
+    let region = mem_alloc(4096)
+    let n = text.len()
+    var i = 0
+    for i < n {
+        let cp = text.char_at(i).to_codepoint()
+        if cp > 127 {
+            let _f0 = mem_free(region)
+            return -100
+        }
+        let _w = mem_write_u8(region, i, cp)
+        i = i + 1
+    }
+    let h2r = mem_alloc(256)
+    let units = stage_ascii_w16("{scratch}/p983-resp.txt", h2r)
+    let h = file_open_w16(h2r, 0, units, 14)
+    let _f1 = mem_free(h2r)
+    if h <= 0 {
+        let _f2 = mem_free(region)
+        return h
+    }
+    let w = file_write_some(h, region, 0, n)
+    let _c = file_close(h)
+    let _f3 = mem_free(region)
+    return w
+}
+
+fn counter_body(v int) Str {
+    return "{\"ok\":true,\"err\":\"\",\"value\":" + int_to_str(v) + "}"
+}
+
+// 请求读取：整请求文件读入 region 并解析（A 腿同款解析逻辑）。
+// 返回值 <=0 为失败；成功时由调用方继续用 region 内容派发。
+fn read_request_into(region int) int {
+    let pr = mem_alloc(256)
+    let units = stage_ascii_w16("{scratch}/p983-req.txt", pr)
+    let h = file_open_w16(pr, 0, units, 1)
+    let _fp = mem_free(pr)
+    if h <= 0 { return h }
+    var total = 0
+    for total < 4096 {
+        let n = file_read_some(h, region, total, 1024)
+        if n <= 0 { break }
+        total = total + n
+    }
+    let _c = file_close(h)
+    return total
+}
+
+fn cl_prefix_byte(k int) int {
+    if k == 0 { return 67 }
+    if k == 1 { return 111 }
+    if k == 2 { return 110 }
+    if k == 3 { return 116 }
+    if k == 4 { return 101 }
+    if k == 5 { return 110 }
+    if k == 6 { return 116 }
+    if k == 7 { return 45 }
+    if k == 8 { return 76 }
+    if k == 9 { return 101 }
+    if k == 10 { return 110 }
+    if k == 11 { return 103 }
+    if k == 12 { return 116 }
+    if k == 13 { return 104 }
+    return 58
+}
+
+fn char_of(b int) Str {
+    if b == 47 { return "/" }
+    if b == 48 { return "0" }
+    if b == 49 { return "1" }
+    if b == 50 { return "2" }
+    if b == 51 { return "3" }
+    if b == 52 { return "4" }
+    if b == 53 { return "5" }
+    if b == 54 { return "6" }
+    if b == 55 { return "7" }
+    if b == 56 { return "8" }
+    if b == 57 { return "9" }
+    if b == 58 { return ":" }
+    if b == 95 { return "_" }
+    if b == 45 { return "-" }
+    if b == 97 { return "a" }
+    if b == 98 { return "b" }
+    if b == 99 { return "c" }
+    if b == 100 { return "d" }
+    if b == 101 { return "e" }
+    if b == 102 { return "f" }
+    if b == 103 { return "g" }
+    if b == 104 { return "h" }
+    if b == 105 { return "i" }
+    if b == 106 { return "j" }
+    if b == 107 { return "k" }
+    if b == 108 { return "l" }
+    if b == 109 { return "m" }
+    if b == 110 { return "n" }
+    if b == 111 { return "o" }
+    if b == 112 { return "p" }
+    if b == 113 { return "q" }
+    if b == 114 { return "r" }
+    if b == 115 { return "s" }
+    if b == 116 { return "t" }
+    if b == 117 { return "u" }
+    if b == 118 { return "v" }
+    if b == 119 { return "w" }
+    if b == 120 { return "x" }
+    if b == 121 { return "y" }
+    if b == 122 { return "z" }
+    return ""
+}
+
+// 解析并派发一个（已读入 region 的）请求；返回 0 正常。
+fn handle_request(total int, region int) int {
+    var head_end = -1
+    var i = 0
+    for i + 3 < total {
+        let c0 = mem_read_u8(region, i)
+        let c1 = mem_read_u8(region, i + 1)
+        let c2 = mem_read_u8(region, i + 2)
+        let c3 = mem_read_u8(region, i + 3)
+        if c0 == 13 {
+            if c1 == 10 {
+                if c2 == 13 {
+                    if c3 == 10 {
+                        head_end = i + 4
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    if head_end < 0 {
+        let _w = write_response_text("400 Bad Request", "{\"error\":\"malformed request\"}")
+        return 0
+    }
+    var cl = 0
+    var j = 0
+    for j + 15 < head_end {
+        var match = 1
+        var k = 0
+        for k < 15 {
+            let want = cl_prefix_byte(k)
+            let got = mem_read_u8(region, j + k)
+            if got != want {
+                if got != want + 32 {
+                    match = 0
+                }
+            }
+            k = k + 1
+        }
+        if match == 1 {
+            var seen = 0
+            var p = j + 15
+            for p < head_end {
+                let b = mem_read_u8(region, p)
+                if b >= 48 {
+                    if b <= 57 {
+                        cl = cl * 10 + (b - 48)
+                        seen = 1
+                    } else {
+                        break
+                    }
+                } else {
+                    if seen == 1 {
+                        break
+                    }
+                }
+                p = p + 1
+            }
+            break
+        }
+        j = j + 1
+    }
+    var method_is_get = 0
+    var method_is_post = 0
+    if mem_read_u8(region, 0) == 71 {
+        if mem_read_u8(region, 1) == 69 {
+            if mem_read_u8(region, 2) == 84 {
+                if mem_read_u8(region, 3) == 32 {
+                    method_is_get = 1
+                }
+            }
+        }
+    }
+    if mem_read_u8(region, 0) == 80 {
+        if mem_read_u8(region, 1) == 79 {
+            if mem_read_u8(region, 2) == 83 {
+                if mem_read_u8(region, 3) == 84 {
+                    if mem_read_u8(region, 4) == 32 {
+                        method_is_post = 1
+                    }
+                }
+            }
+        }
+    }
+    var path Str = ""
+    var s = 0
+    for s < head_end {
+        let b = mem_read_u8(region, s)
+        if b == 32 {
+            s = s + 1
+            break
+        }
+        s = s + 1
+    }
+    for s < head_end {
+        let b = mem_read_u8(region, s)
+        if b == 32 { break }
+        if b == 63 { break }
+        if b == 13 { break }
+        path = path + char_of(b)
+        s = s + 1
+    }
+    let body_start = head_end
+    let body_end = head_end + cl
+    let p_value Str = "/value"
+    let p_get Str = "/counter/get"
+    let p_add Str = "/counter/add"
+    let p_double Str = "/counter/double"
+    if method_is_get == 1 {
+        if path == p_value {
+            let _w = write_response_text("200 OK", int_to_str(200))
+            return 0
+        }
+        if path == p_get {
+            let _w = write_response_text("200 OK", counter_body(read_counter()))
+            return 0
+        }
+    }
+    if method_is_post == 1 {
+        if path == p_add {
+            var delta = 0
+            var q = body_start
+            for q < body_end {
+                let b = mem_read_u8(region, q)
+                if b >= 48 {
+                    if b <= 57 {
+                        delta = delta * 10 + (b - 48)
+                    }
+                }
+                q = q + 1
+            }
+            let next = read_counter() + delta
+            let _w = write_counter(next)
+            let _w2 = write_response_text("200 OK", counter_body(next))
+            return 0
+        }
+        if path == p_double {
+            let next = read_counter() * 2
+            let _w = write_counter(next)
+            let _w2 = write_response_text("200 OK", counter_body(next))
+            return 0
+        }
+    }
+    let _w3 = write_response_text("404 Not Found", "{\"error\":\"not found\"}")
+    return 0
+}
+
+fn main() int {
+    let region = mem_alloc(4096)
+    let total = read_request_into(region)
+    if total <= 0 {
+        let _f = mem_free(region)
+        let _w = write_response_text("400 Bad Request", "{\"error\":\"missing staged request\"}")
+        return 1
+    }
+    let outcome = handle_request(total, region)
+    let _f = mem_free(region)
+    return outcome
+}

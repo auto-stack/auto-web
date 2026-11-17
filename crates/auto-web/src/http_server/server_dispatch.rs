@@ -145,7 +145,9 @@ impl Drop for NetworkSession {
 }
 
 pub(super) struct ParkedRequests {
-    pub vm: std::rc::Rc<AutoVM>,
+    /// PLAN-983 B-AVSERVICE：legacy 臂持有 VM 克隆（Drop 清账安全网）；
+    /// Av 臂永不 park（None）。
+    pub vm: Option<std::rc::Rc<AutoVM>>,
     pub requests: Vec<ParkedRequest>,
 }
 impl std::ops::Deref for ParkedRequests {
@@ -161,7 +163,9 @@ impl std::ops::DerefMut for ParkedRequests {
 }
 impl Drop for ParkedRequests {
     fn drop(&mut self) {
-        cancel_all_parked(&self.vm, &mut self.requests);
+        if let Some(vm) = self.vm.clone() {
+            cancel_all_parked(&vm, &mut self.requests);
+        }
     }
 }
 
@@ -354,6 +358,84 @@ pub fn dispatch_owner_request(
             parked.push(*p);
         }
     }
+}
+
+/// PLAN-983 B-AVSERVICE：引擎级 owner 派发入口——Legacy 臂走既有段驱动
+/// 全量路径；Av 臂走 AV 文件通道执行（同步完成、永不 park）。
+pub(super) fn dispatch_owner_request_engine(
+    engine: &mut super::ServiceEngine,
+    routes: &[HttpRoute],
+    api_req: ApiRequest,
+    reply_tx: tokio::sync::oneshot::Sender<ApiReply>,
+    scope_id: u64,
+    parked: &mut Vec<ParkedRequest>,
+) {
+    match engine {
+        super::ServiceEngine::Legacy(vm) => {
+            dispatch_owner_request(vm, routes, api_req, reply_tx, scope_id, parked)
+        }
+        super::ServiceEngine::Av(av) => {
+            dispatch_owner_request_av(av, routes, api_req, reply_tx, scope_id)
+        }
+    }
+}
+
+/// AV 臂派发（B 切片冻结面）：
+/// - 共享预处理：CORS/404（与 legacy 预处理 404 逐字同形）；
+/// - 具名边界（501，不静默回退）：已注册中间件链、上传路由（凭据消费
+///   缺语言侧通道）；
+/// - 限流为 legacy 臂专有（VM launch settings 面；AV 服务无该配置面）；
+/// - 执行：文件通道 stage→run_platform→读回，`ApiReply::Full` 终态。
+fn dispatch_owner_request_av(
+    av: &mut crate::av_service::AvServiceEngine,
+    routes: &[HttpRoute],
+    api_req: ApiRequest,
+    reply_tx: tokio::sync::oneshot::Sender<ApiReply>,
+    scope_id: u64,
+) {
+    let _ = scope_id; // AV 臂同步完成：无 park/scope 排水参与。
+    let request_id = crate::http_server::server_route::gen_request_id();
+    if !crate::av_service::middleware_chain_is_empty() {
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 501,
+            headers: cors_json_headers(&request_id),
+            body: ApiBody::Text(
+                br#"{"error":"middleware chain is not supported on the AV service engine (PLAN-983 B boundary)"}"#
+                    .to_vec(),
+            ),
+        });
+        return;
+    }
+    if api_req.raw_upload_body.is_some() {
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 501,
+            headers: cors_json_headers(&request_id),
+            body: ApiBody::Text(
+                br#"{"error":"upload routes are not supported on the AV service engine (PLAN-983 B boundary)"}"#
+                    .to_vec(),
+            ),
+        });
+        return;
+    }
+    if crate::http_server::server_route::match_route(routes, &api_req.method, &api_req.path)
+        .is_none()
+    {
+        // 与 legacy 预处理 404 逐字同形（cors + 请求 id + 空体）。
+        let mut headers = crate::http_server::cors_header_pairs();
+        headers.push(("X-Request-Id".to_string(), request_id));
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 404,
+            headers,
+            body: ApiBody::Text(Vec::new()),
+        });
+        return;
+    }
+    let reply = av.dispatch(&api_req);
+    eprintln!(
+        "[HTTP] {} {} [{}] → av-service (engine dispatch)",
+        api_req.method, api_req.path, request_id
+    );
+    let _ = reply_tx.send(reply);
 }
 
 /// 关闭/退出时放弃全部 parked 请求：503 终态回复、任务清理、未完成的

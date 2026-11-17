@@ -81,7 +81,9 @@ impl TransportConfig {
             .unwrap_or_else(crate::http_service_observability::process_observation)
     }
 
-    pub(crate) fn from_env() -> Self {
+    /// Environment-resolved defaults（PLAN-983 B-AVSERVICE 起为公共构造：
+    /// `serve_av` 嵌入方与测试需要与 legacy serve 同源的配置面；值面不变）。
+    pub fn from_env() -> Self {
         let env_usize = |key: &str, default: usize| {
             std::env::var(key)
                 .ok()

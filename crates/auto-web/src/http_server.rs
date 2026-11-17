@@ -3087,15 +3087,59 @@ pub(crate) async fn serve_with(
     cfg: super::http_transport::TransportConfig,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> crate::AutoResult<()> {
-    crate::http_service_config::with_service_policy(
-        cfg.service.is_some(),
-        server_route::with_owner_rate_buckets(serve_with_inner(vm, addr, cfg, shutdown_rx)),
+    serve_with_engine(
+        ServiceEngine::Legacy(vm),
+        addr,
+        cfg,
+        shutdown_rx,
     )
     .await
 }
 
+/// PLAN-983 B-AVSERVICE：AV 真服务执行臂的 serve 入口（transport 原样；
+/// 路由取自 AV 服务自身的 `#[api]` 声明，非进程全局 codegen 表）。
+pub async fn serve_av(
+    engine: crate::av_service::AvServiceEngine,
+    addr: &str,
+    cfg: super::http_transport::TransportConfig,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> crate::AutoResult<()> {
+    serve_with_engine(ServiceEngine::Av(Box::new(engine)), addr, cfg, shutdown_rx).await
+}
+
+async fn serve_with_engine(
+    engine: ServiceEngine,
+    addr: &str,
+    cfg: super::http_transport::TransportConfig,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> crate::AutoResult<()> {
+    crate::http_service_config::with_service_policy(
+        cfg.service.is_some(),
+        server_route::with_owner_rate_buckets(serve_with_inner(engine, addr, cfg, shutdown_rx)),
+    )
+    .await
+}
+
+/// PLAN-983 B-AVSERVICE：owner 线程的服务执行引擎。Legacy 臂=既有
+/// `Rc<AutoVM>` 段驱动（park/resume 全量保留）；Av 臂=ACE AV 文件通道
+/// 执行器（同步完成、永不 park——parked 机制自然旁路）。两臂同驻 owner
+/// 线程（!Send 同律）。
+pub(crate) enum ServiceEngine {
+    Legacy(std::rc::Rc<crate::vm::engine::AutoVM>),
+    Av(Box<crate::av_service::AvServiceEngine>),
+}
+
+impl ServiceEngine {
+    pub(crate) fn legacy(&self) -> Option<&std::rc::Rc<crate::vm::engine::AutoVM>> {
+        match self {
+            ServiceEngine::Legacy(vm) => Some(vm),
+            ServiceEngine::Av(_) => None,
+        }
+    }
+}
+
 async fn serve_with_inner(
-    vm: std::rc::Rc<crate::vm::engine::AutoVM>,
+    mut engine: ServiceEngine,
     addr: &str,
     cfg: super::http_transport::TransportConfig,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -3103,7 +3147,13 @@ async fn serve_with_inner(
     // PLAN-730 T-05：安装上传宿主 executor（幂等；a2r facade 的 receive/
     // commit/reject 经此执行——VM 桥与生成 Rust 服务共用单源）。
     crate::http_upload_service::install_upload_executor_service();
-    let routes = get_routes();
+    // PLAN-983 B-AVSERVICE：路由来源按引擎——legacy=进程全局 codegen 表；
+    // Av=服务自身 `#[api]` 声明（构造时抽取）。
+    let routes: Vec<crate::vm::host_capabilities::http_service::messages::HttpRoute> =
+        match &engine {
+            ServiceEngine::Legacy(_) => get_routes(),
+            ServiceEngine::Av(av) => av.routes().to_vec(),
+        };
     let (req_tx, mut req_rx) = tokio::sync::mpsc::channel::<(
         ApiRequest,
         tokio::sync::oneshot::Sender<ApiReply>,
@@ -3226,8 +3276,10 @@ async fn serve_with_inner(
     // 检查照常服务（AC-01）。CPU 段仍不可抢占（10M 指令预算内跑完），
     // 这是 Design 33 §C 的既有边界。
     let mut shutdown_rx = shutdown_rx;
+    // PLAN-983 B-AVSERVICE：parked 表的 VM 克隆仅 legacy 臂持有（Drop 清账
+    // 安全网）；Av 臂永不 park（None=空表）。
     let mut parked = ParkedRequests {
-        vm: vm.clone(),
+        vm: engine.legacy().cloned(),
         requests: Vec::new(),
     };
     let mut drain_deadline =
@@ -3235,12 +3287,16 @@ async fn serve_with_inner(
     let mut loop_result = ();
     loop {
         if drain_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-            cancel_all_parked(&vm, &mut parked);
+            if let Some(vm) = parked.vm.clone() {
+                cancel_all_parked(&vm, &mut parked);
+            }
             break loop_result;
         }
         // (0) 事件驱动扫描：scope 失效废弃 + 恢复就绪 parked（本轮通知/
         // 事件唤醒后的消费点——取消信号同经 COMPLETION_NOTIFY）。
-        drain_ready_parked(&vm, &mut parked);
+        if let Some(vm) = parked.vm.clone() {
+            drain_ready_parked(&vm, &mut parked);
+        }
         // 最早 deadline 定时臂（parked 非空时唤醒失效检查，防无事件悬挂）。
         let next_deadline = parked
             .iter()
@@ -3253,8 +3309,10 @@ async fn serve_with_inner(
         tokio::pin!(notify_fut);
         notify_fut.as_mut().enable();
         // (2) enable 后复查（覆盖"通知在登记前发出"的窗口）。
-        if parked.iter().any(|p| parked_is_ready(&vm, p)) {
-            continue;
+        if let Some(vm) = parked.vm.as_ref() {
+            if parked.iter().any(|p| parked_is_ready(vm, p)) {
+                continue;
+            }
         }
         // (3) 事件等待：新请求 / 完成通知 / 关闭。
         if let Some(drain_deadline) = drain_deadline {
@@ -3264,16 +3322,20 @@ async fn serve_with_inner(
             tokio::select! {
                 req = req_rx.recv() => match req {
                     Some((api_req, reply_tx, scope_id)) => {
-                        dispatch_owner_request(&vm, &routes, api_req, reply_tx, scope_id, &mut parked);
+                        dispatch_owner_request_engine(&mut engine, &routes, api_req, reply_tx, scope_id, &mut parked);
                     }
                     None => {
-                        cancel_all_parked(&vm, &mut parked);
+                        if let Some(vm) = parked.vm.clone() {
+                            cancel_all_parked(&vm, &mut parked);
+                        }
                         break loop_result;
                     }
                 },
                 _ = &mut notify_fut => {}
                 _ = tokio::time::sleep_until(drain_deadline) => {
-                    cancel_all_parked(&vm, &mut parked);
+                    if let Some(vm) = parked.vm.clone() {
+                        cancel_all_parked(&vm, &mut parked);
+                    }
                     break loop_result;
                 }
             }
@@ -3281,12 +3343,14 @@ async fn serve_with_inner(
             tokio::select! {
                 req = req_rx.recv() => match req {
                     Some((api_req, reply_tx, scope_id)) => {
-                        dispatch_owner_request(&vm, &routes, api_req, reply_tx, scope_id, &mut parked);
+                        dispatch_owner_request_engine(&mut engine, &routes, api_req, reply_tx, scope_id, &mut parked);
                     }
                     None => {
                         // net 侧发送端已清（端口释放）——放弃 parked
                         //（连接已不在，回复无处投递）。
-                        cancel_all_parked(&vm, &mut parked);
+                        if let Some(vm) = parked.vm.clone() {
+                            cancel_all_parked(&vm, &mut parked);
+                        }
                         break loop_result;
                     }
                 },
