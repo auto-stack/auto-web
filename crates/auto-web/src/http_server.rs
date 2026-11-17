@@ -119,7 +119,6 @@ pub(crate) fn multipart_handler_json(fields: &str, files: &str) -> String {
 }
 
 /// Escape a string as a JSON string literal (with surrounding quotes).
-
 // =============================================================================
 // PLAN-755 T-02/R2（P755-R2-01）：e2e 启动结果有界上报共享核心
 // =============================================================================
@@ -3087,13 +3086,7 @@ pub(crate) async fn serve_with(
     cfg: super::http_transport::TransportConfig,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> crate::AutoResult<()> {
-    serve_with_engine(
-        ServiceEngine::Legacy(vm),
-        addr,
-        cfg,
-        shutdown_rx,
-    )
-    .await
+    serve_with_engine(ServiceEngine::Legacy(vm), addr, cfg, shutdown_rx).await
 }
 
 /// PLAN-983 B-AVSERVICE：AV 真服务执行臂的 serve 入口（transport 原样；
@@ -3149,11 +3142,11 @@ async fn serve_with_inner(
     crate::http_upload_service::install_upload_executor_service();
     // PLAN-983 B-AVSERVICE：路由来源按引擎——legacy=进程全局 codegen 表；
     // Av=服务自身 `#[api]` 声明（构造时抽取）。
-    let routes: Vec<crate::vm::host_capabilities::http_service::messages::HttpRoute> =
-        match &engine {
-            ServiceEngine::Legacy(_) => get_routes(),
-            ServiceEngine::Av(av) => av.routes().to_vec(),
-        };
+    let routes: Vec<crate::vm::host_capabilities::http_service::messages::HttpRoute> = match &engine
+    {
+        ServiceEngine::Legacy(_) => get_routes(),
+        ServiceEngine::Av(av) => av.routes().to_vec(),
+    };
     let (req_tx, mut req_rx) = tokio::sync::mpsc::channel::<(
         ApiRequest,
         tokio::sync::oneshot::Sender<ApiReply>,

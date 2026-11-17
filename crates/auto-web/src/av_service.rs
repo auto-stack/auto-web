@@ -52,9 +52,10 @@ impl AvServiceEngine {
     /// 走 `file_open_w16`，scratch 由调用方保证 ASCII——同 A 腿约束）。
     pub fn new(source: &str, scratch_root: &Path) -> Result<Self, String> {
         let scratch = scratch_root.join("av-service");
-        std::fs::create_dir_all(&scratch)
-            .map_err(|e| format!("av service scratch dir: {e}"))?;
-        let scratch_text = scratch.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        std::fs::create_dir_all(&scratch).map_err(|e| format!("av service scratch dir: {e}"))?;
+        let scratch_text = scratch
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
         if !scratch_text.is_ascii() {
             return Err(
                 "av service: scratch path must be ASCII in the B-slice (w16 staging constraint)"
@@ -101,13 +102,9 @@ impl AvServiceEngine {
         // 每次运行前清响应文件（读回时以文件存在+非空为完成证据）。
         let _ = std::fs::remove_file(self.scratch.join(RESPONSE_FILE));
         let cancel = ace_av_core::av::CancelFlag::new(false);
-        let outcome = self.program.run_platform(
-            &self.grants,
-            &self.limits,
-            &cancel,
-            None,
-            &mut self.backend,
-        );
+        let outcome =
+            self.program
+                .run_platform(&self.grants, &self.limits, &cancel, None, &mut self.backend);
         match outcome {
             Ok((ace_av_core::contract::ExecOutcome::Success { value, .. }, _trace, _summary)) => {
                 match self.read_response() {
@@ -174,7 +171,8 @@ impl AvServiceEngine {
             status,
             headers: crate::http_server::cors_json_headers(""),
             body: ApiBody::Text(
-                format!("{{\"error\":\"av service failure\",\"detail\":\"{detail}\"}}").into_bytes(),
+                format!("{{\"error\":\"av service failure\",\"detail\":\"{detail}\"}}")
+                    .into_bytes(),
             ),
         }
     }
@@ -188,7 +186,11 @@ impl WithProgramExit for ApiReply {
     fn with_program_exit(self, value: ace_av_core::contract::Value) -> ApiReply {
         match (self, value) {
             (
-                ApiReply::Full { status, headers, body },
+                ApiReply::Full {
+                    status,
+                    headers,
+                    body,
+                },
                 ace_av_core::contract::Value::I32(code),
             ) if code != 0 => {
                 let detail = format!("av service program exit: {code}");
@@ -231,6 +233,8 @@ fn strip_api_attributes(source: &str) -> String {
         .lines()
         .filter(|line| !line.trim_start().starts_with("#[api"))
         .collect::<Vec<_>>()
-        .join("
-")
+        .join(
+            "
+",
+        )
 }

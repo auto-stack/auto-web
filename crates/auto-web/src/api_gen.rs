@@ -5325,15 +5325,20 @@ fn ace_lane_gate_and_emit(
     api_content: &str,
 ) -> AutoResult<crate::ace_a2r_lane::AceA2rEmit> {
     use auto_lang_core::api::contract::ResponseKind;
-    // 门 1：端点形态——零参 + int/str/bool 返回 + 普通 JSON 响应。
+    // 门 1：端点形态——int/str/bool 参数与返回 + 普通 JSON 响应
+    // （B-GENERATED 扩面：值传参数经既有提取器面——GET=query struct /
+    // POST/PUT=JSON body，同 legacy 委派形态）。
     for endpoint in &api_module.endpoints {
         let ret = endpoint.return_type.trim();
-        if !endpoint.params.is_empty() {
-            return Err(format!(
-                "ace lane: endpoint `{}` has parameters — outside the A-slice zero-param subset (B/GENERATED widens)",
-                endpoint.fn_name
-            )
-            .into());
+        for param in &endpoint.params {
+            let ty = param.ty.trim();
+            if !matches!(ty, "int" | "str" | "bool") {
+                return Err(format!(
+                    "ace lane: endpoint `{}` param `{}` has type `{}` — outside the B subset {{int,str,bool}} (B/GENERATED widens)",
+                    endpoint.fn_name, param.name, ty
+                )
+                .into());
+            }
         }
         if !matches!(ret, "int" | "str" | "bool") {
             return Err(format!(
@@ -5398,6 +5403,7 @@ fn generate_ace_api_rs(
     let mut s = String::from(
         "// PLAN-983: ACE A2R lane — handlers delegate to generated_ace (a2x record-text emit).\n",
     );
+    s.push_str("use axum::extract::{Json, Query};\n");
     s.push_str("use axum::response::{IntoResponse, Response};\n");
     s.push_str("use crate::generated_ace;\n\n");
     for endpoint in &api_module.endpoints {
@@ -5408,8 +5414,59 @@ fn generate_ace_api_rs(
         else {
             continue; // ace_lane_gate_and_emit 已拒绝未覆盖形态
         };
+        // B-GENERATED 扩面：参数提取与 legacy 委派形态同源——GET/DELETE=
+        // Query struct；POST/PUT=JSON body（值读取同 push_delegating 形）。
+        let query_params = endpoint_query_params(endpoint);
+        let body_params = endpoint_body_params(endpoint);
+        let mut call_args = Vec::new();
+        let mut sig = String::new();
+        if !query_params.is_empty() {
+            let struct_name = format!("{}Query", to_pascal_case(&endpoint.fn_name));
+            s.push_str("#[derive(serde::Deserialize, Default)]\n");
+            s.push_str("#[serde(default)]\n");
+            s.push_str(&format!("pub struct {struct_name} {{\n"));
+            for param in &query_params {
+                s.push_str(&format!(
+                    "    pub {}: {},\n",
+                    param.name,
+                    auto_type_to_rust(&param.ty)
+                ));
+            }
+            s.push_str("}\n\n");
+            sig = format!("Query(query): Query<{struct_name}>");
+            for param in &query_params {
+                if param.ty.contains("str") {
+                    call_args.push(format!("query.{}.as_str()", param.name));
+                } else if param.ty.contains("bool") {
+                    call_args.push(format!("query.{}", param.name));
+                } else {
+                    call_args.push(format!("query.{} as i32", param.name));
+                }
+            }
+        } else if !body_params.is_empty() {
+            sig = "Json(body): Json<serde_json::Value>".to_string();
+            for param in &body_params {
+                if param.ty.contains("str") {
+                    call_args.push(format!(
+                        "body[\"{}\"].as_str().unwrap_or_default()",
+                        param.name
+                    ));
+                } else if param.ty.contains("bool") {
+                    call_args.push(format!(
+                        "body[\"{}\"].as_bool().unwrap_or_default()",
+                        param.name
+                    ));
+                } else {
+                    call_args.push(format!(
+                        "body[\"{}\"].as_i64().unwrap_or_default() as i32",
+                        param.name
+                    ));
+                }
+            }
+        }
+        let args_text = call_args.join(", ");
         s.push_str(&format!(
-            "pub async fn {}() -> Response {{\n    match generated_ace::{}() {{\n",
+            "pub async fn {}({sig}) -> Response {{\n    match generated_ace::{}({args_text}) {{\n",
             endpoint.fn_name, f.rust_name
         ));
         match f.ret {

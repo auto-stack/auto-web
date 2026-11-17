@@ -454,7 +454,9 @@ mod av_service_p983 {
 
     fn raw_request(port: u16, request: &str) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         socket.set_nodelay(true).unwrap();
         socket.write_all(request.as_bytes()).unwrap();
         let mut response = String::new();
@@ -469,7 +471,9 @@ mod av_service_p983 {
         let data_root = dir.path().join("data");
         std::fs::create_dir_all(&data_root).unwrap();
         let template = include_str!("fixtures/ace-p983/av-runtime-service.at");
-        let data_root_text = data_root.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        let data_root_text = data_root
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
         let source = template.replace("{data_root}", &data_root_text);
         let engine = auto_web::av_service::AvServiceEngine::new(&source, dir.path())
             .expect("compile + resident AV service");
@@ -523,23 +527,39 @@ mod av_service_p983 {
                 );
                 let response = get(port, "/counter/get");
                 assert!(
-                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":7"#),
+                    response
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1
+                        .contains(r#""value":7"#),
                     "{response}"
                 );
                 let response = post(port, "/counter/add", r#"{"delta":3}"#);
                 assert!(
-                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":10"#),
+                    response
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1
+                        .contains(r#""value":10"#),
                     "{response}"
                 );
                 let response = post(port, "/counter/double", "{}");
                 assert!(
-                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":20"#),
+                    response
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1
+                        .contains(r#""value":20"#),
                     "{response}"
                 );
                 // 请求间状态精确（并发到达经 owner 串行执行，不串上下文）。
                 let response = post(port, "/counter/add", r#"{"delta":100}"#);
                 assert!(
-                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":120"#),
+                    response
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1
+                        .contains(r#""value":120"#),
                     "{response}"
                 );
                 // 断连：半请求后关闭——不触业务状态，服务继续。
@@ -549,13 +569,20 @@ mod av_service_p983 {
                 std::thread::sleep(Duration::from_millis(50));
                 let response = get(port, "/counter/get");
                 assert!(
-                    response.split_once("\r\n\r\n").unwrap().1.contains(r#""value":120"#),
+                    response
+                        .split_once("\r\n\r\n")
+                        .unwrap()
+                        .1
+                        .contains(r#""value":120"#),
                     "disconnect must not touch business state: {response}"
                 );
                 // 未知路由：与 legacy 预处理 404 同形（空体 + 请求 id 头）。
                 let response = get(port, "/bogus");
                 assert!(response.starts_with("HTTP/1.1 404"), "{response}");
-                assert!(response.to_ascii_lowercase().contains("x-request-id"), "{response}");
+                assert!(
+                    response.to_ascii_lowercase().contains("x-request-id"),
+                    "{response}"
+                );
                 assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "");
                 port
             });
@@ -576,7 +603,10 @@ mod av_service_p983 {
                 if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {
                     break;
                 }
-                assert!(Instant::now() < deadline, "port never released after shutdown");
+                assert!(
+                    Instant::now() < deadline,
+                    "port never released after shutdown"
+                );
                 std::thread::sleep(Duration::from_millis(10));
             }
         });

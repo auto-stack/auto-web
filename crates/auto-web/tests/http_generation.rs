@@ -189,16 +189,19 @@ fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
     let original = std::fs::read_to_string(&broken).unwrap();
     std::fs::write(
         &broken,
-        format!("{original}#[api(method = \"GET\", path = \"/echo\")]\npub fn echo(delta int) int {{ return delta }}\n"),
+        format!("{original}#[api(method = \"POST\", path = \"/scale\")]\npub fn scale(v float) int {{ return 0 }}\n"),
     )
     .unwrap();
     let manifest_before = std::fs::read(&member_manifest).unwrap();
     let rejected = auto_web::generate_api(&project, "rust")
         .unwrap_err()
         .to_string();
-    assert!(rejected.contains("zero-param"), "{rejected}");
     assert!(
-        rejected.contains("echo"),
+        rejected.contains("outside the B subset") || rejected.contains("unsupported"),
+        "{rejected}"
+    );
+    assert!(
+        rejected.contains("scale"),
         "the named rejection must carry the offending endpoint: {rejected}"
     );
     assert_eq!(
@@ -268,6 +271,122 @@ fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
     let response = request(port, "GET", "/big");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "2147483647");
+    let response = request(port, "POST", "/__auto/shutdown");
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+}
+
+// ---------------------------------------------------------------------------
+// PLAN-983 B-GENERATED 扩面：参数端点（int/str 视图/bool，body 提取器）
+// 经 ACE 道生成→冷编译→真 TCP 独立 expected。独立成例以满足 ≤10s
+// 新例门（每例一次冷 member 编译）。
+// ---------------------------------------------------------------------------
+#[test]
+fn ace_lane_param_endpoints_execute_over_real_tcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("p983-ace-a2r-params");
+    std::fs::create_dir_all(project.join("src/back")).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ace-p983/a2r-service");
+    for rel in ["pac.at", "src/back/api.at"] {
+        std::fs::copy(fixture.join(rel), project.join(rel)).unwrap();
+    }
+    let _engine = EngineEnv(std::env::var_os("AUTO_WEB_A2R_ENGINE"));
+    std::env::set_var("AUTO_WEB_A2R_ENGINE", "ace");
+    auto_web::generate_api(&project, "rust").unwrap();
+    assert!(auto_web::backend_generation_is_fresh(&project));
+    let workspace = auto_web::rust_workspace::resolve_rust_workspace_dir(&project);
+    let member = auto_web::rust_workspace::generated_build::member_dir_name(
+        &project,
+        auto_web::rust_workspace::generated_build::MemberRole::Back,
+    );
+    let member_manifest = workspace.join(&member).join("Cargo.toml");
+    // 参数 glue 在场（Json 提取器 + a2x 调用实参编组）。
+    let api_rs = std::fs::read_to_string(workspace.join(&member).join("src/api.rs")).unwrap();
+    assert!(
+        api_rs.contains("generated_ace::fn_echo(body[\"delta\"].as_i64()"),
+        "{api_rs}"
+    );
+    let document = std::fs::read_to_string(&member_manifest)
+        .unwrap()
+        .parse::<toml::Value>()
+        .unwrap();
+    let binary = document["package"]["name"].as_str().unwrap();
+    let target = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .canonicalize()
+        .unwrap();
+    let output = Command::new("cargo")
+        .args(["build", "--offline", "--manifest-path"])
+        .arg(&member_manifest)
+        .arg("--target-dir")
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let config = format!(
+        r#"{{"profile":"development","listen":{{"port":{port}}},"limits":{{"drain_timeout_ms":100}}}}"#
+    );
+    let exe = target
+        .join("debug")
+        .join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Child(
+        Command::new(exe)
+            .env("AUTO_HTTP_SERVICE_JSON", config)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        assert!(child.0.try_wait().unwrap().is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let post_json = |path: &str, body: &str| -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            socket,
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    };
+    let response = post_json("/echo", r#"{"delta":41}"#);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "82");
+    let response = post_json("/whisper", r#"{"name":"p983"}"#);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "\"p983\"");
+    let response = post_json("/pick", r#"{"flag":true}"#);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "true");
     let response = request(port, "POST", "/__auto/shutdown");
     assert!(response.starts_with("HTTP/1.1 202"), "{response}");
     let deadline = Instant::now() + Duration::from_secs(5);

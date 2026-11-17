@@ -1,7 +1,10 @@
 // PLAN-983 B-PROOF（A2R 腿）：ACE A2R 生成道的原工程 fixture。
 // 同源语义：value=890（http_generation 原工程值）、nonce=独立正文、
-// big=i32 全宽边界（大整数 JSON 不损）。显式 return 是 A 切片子集契约
+// big=i32 全宽边界（大整数 JSON 不损）。显式 return 是子集契约
 // （裸尾表达式不在 ACE source profile 内）。
+// B-GENERATED 扩面（2026-11-17）：参数端点——echo（int body 参数）、
+// whisper（str 视图 body 参数恒等回传；str+literal concat 产 owned Str
+// 与 str 返回不匹配=具名后续扩面）、pick（bool 参数/返回）。
 #[api(method = "GET", path = "/value")]
 pub fn value() int { return 890 }
 
@@ -10,3 +13,12 @@ pub fn nonce() str { return "p983-ace-a2r-service" }
 
 #[api(method = "GET", path = "/big")]
 pub fn big() int { return 2147483647 }
+
+#[api(method = "POST", path = "/echo")]
+pub fn echo(delta int) int { return delta * 2 }
+
+#[api(method = "POST", path = "/whisper")]
+pub fn whisper(name str) str { return name }
+
+#[api(method = "POST", path = "/pick")]
+pub fn pick(flag bool) bool { return flag }

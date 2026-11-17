@@ -1,10 +1,11 @@
 //! PLAN-983 B-PROOF（A2R 腿）：沿公开 `generate_api` 入口的 ACE A2R 发射道。
 //!
-//! 冻结的 A 切片子集（§5 A期生成入口实核）：零参、返回 `int`/`str`/`bool`
-//! 的 `#[api]` handler 经 ACE 共享前门（record-text 谱面 + a2x-rust
-//! record-text 发射）→ `SemanticView` → `ace_a2x_rust::lower_program` →
-//! 文件集发射；路由/装配/序列化 scaffold 与 store/db 仍走既有
-//! 道（完整迁移 = B/GENERATED，具名不冒）。引擎选择显式
+//! 冻结子集（B-GENERATED 扩面 2026-11-17）：`int`/`str`/`bool`
+//! **参数（值传/视图 str）**与同族返回的 `#[api]` handler 经 ACE 共享前门
+//! （record-text 谱面 + a2x-rust record-text 发射）→ `SemanticView` →
+//! `ace_a2x_rust::lower_program` → 文件集发射；owned/mut str 参数与
+//! record/list/浮点面仍具名拒；路由/装配/序列化 scaffold 与 store/db
+//! 仍走既有道（后续扩面具名不冒）。引擎选择显式
 //! （`AUTO_WEB_A2R_ENGINE=ace`），域外/子集外源码**具名拒绝**，绝不静默
 //! 回退旧 transpiler。
 //!
@@ -20,12 +21,20 @@
 
 use ace_a2x_core::semantic_view::Ty;
 
-/// 生成的服务 handler 函数描述（源名 ↔ a2x Rust 名 ↔ 返回类型）。
+/// 生成的服务 handler 函数描述（源名 ↔ a2x Rust 名 ↔ 参数 ↔ 返回类型）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AceA2rFn {
     pub source_name: String,
     pub rust_name: String,
+    pub params: Vec<AceA2rParam>,
     pub ret: AceA2rRet,
+}
+
+/// handler 参数（B-GENERATED 扩面：int/str 视图/bool 值传）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AceA2rParam {
+    pub name: String,
+    pub ty: AceA2rRet,
 }
 
 /// A 切片支持的返回类型（与 handler 编组 glue 一一对应）。
@@ -98,20 +107,50 @@ fn preprocess_for_emit(api_content: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// 检查发射输入是否在 A 切片子集内（零参 + int/str/bool 返回）。
-/// 参数/其他返回类型的 handler 由 api_gen 侧以端点模型先行拒绝；本函数
-/// 对发射产物做第二道独立核对（防御性，失败 = 内部不一致）。
+/// 检查发射输入是否在冻结子集内（int/str 视图/bool 参数与返回）。
+/// 端点模型门（api_gen）先行拒绝；本函数对发射产物做第二道独立核对
+/// （防御性，失败 = 内部不一致）。
 fn classify_functions(program: &ace_a2x_rust::RustProgram) -> Result<Vec<AceA2rFn>, String> {
     let mut out = Vec::new();
     for f in &program.functions {
         if f.name == "fn_main" {
             continue; // 占位入口（lane 追加），不是业务 handler。
         }
-        if !f.params.is_empty() {
-            return Err(format!(
-                "ace lane: handler `{}` has parameters — outside the A-slice zero-param subset (B/GENERATED widens)",
-                f.name
-            ));
+        let mut params = Vec::new();
+        for param in &f.params {
+            let mode_text = format!("{:?}", param.mode);
+            let ty = match param.ty {
+                Ty::I32 => AceA2rRet::Int,
+                Ty::Str => AceA2rRet::StrView,
+                Ty::StrOwned => {
+                    return Err(format!(
+                        "ace lane: handler `{}` param `{}` is an owned Str — only view `str` params are in the B subset (B/GENERATED widens)",
+                        f.name, param.name
+                    ));
+                }
+                Ty::Bool => AceA2rRet::Bool,
+                other => {
+                    return Err(format!(
+                        "ace lane: handler `{}` param `{}` has unsupported type {:?} — outside the B subset (B/GENERATED widens)",
+                        f.name, param.name, other
+                    ));
+                }
+            };
+            if mode_text.contains("MutBorrow") {
+                return Err(format!(
+                    "ace lane: handler `{}` param `{}` is mut-borrow — outside the B subset",
+                    f.name, param.name
+                ));
+            }
+            params.push(AceA2rParam {
+                // a2x 局部命名 `l{idx}_{source}`——还原源参数名供 glue 取值。
+                name: param
+                    .name
+                    .split_once('_')
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or_else(|| param.name.clone()),
+                ty,
+            });
         }
         let ret = match f.result {
             Ty::I32 => AceA2rRet::Int,
@@ -120,7 +159,7 @@ fn classify_functions(program: &ace_a2x_rust::RustProgram) -> Result<Vec<AceA2rF
             Ty::Bool => AceA2rRet::Bool,
             other => {
                 return Err(format!(
-                    "ace lane: handler `{}` returns unsupported type {:?} — outside the A-slice subset (B/GENERATED widens)",
+                    "ace lane: handler `{}` returns unsupported type {:?} — outside the B subset (B/GENERATED widens)",
                     f.name, other
                 ));
             }
@@ -130,6 +169,7 @@ fn classify_functions(program: &ace_a2x_rust::RustProgram) -> Result<Vec<AceA2rF
         out.push(AceA2rFn {
             source_name,
             rust_name: f.name.clone(),
+            params,
             ret,
         });
     }
@@ -209,11 +249,13 @@ mod lane_tests {
                 AceA2rFn {
                     source_name: "value".into(),
                     rust_name: "fn_value".into(),
+                    params: vec![],
                     ret: AceA2rRet::Int
                 },
                 AceA2rFn {
                     source_name: "nonce".into(),
                     rust_name: "fn_nonce".into(),
+                    params: vec![],
                     ret: AceA2rRet::StrView
                 },
             ]
@@ -221,10 +263,54 @@ mod lane_tests {
     }
 
     #[test]
+    fn classifies_param_handlers() {
+        let emit = emit_api_module(
+            "#[api(method = \"POST\", path = \"/echo\")]\npub fn echo(delta int) int { return delta * 2 }\n#[api(method = \"POST\", path = \"/whisper\")]\npub fn whisper(name str) str { return name }\n",
+        )
+        .expect("emit param module");
+        let echo = emit
+            .functions
+            .iter()
+            .find(|f| f.source_name == "echo")
+            .unwrap();
+        assert_eq!(
+            echo.params,
+            vec![AceA2rParam {
+                name: "delta".into(),
+                ty: AceA2rRet::Int
+            }],
+            "{:?}",
+            emit.functions
+        );
+        let whisper = emit
+            .functions
+            .iter()
+            .find(|f| f.source_name == "whisper")
+            .unwrap();
+        assert_eq!(
+            whisper.params,
+            vec![AceA2rParam {
+                name: "name".into(),
+                ty: AceA2rRet::StrView
+            }],
+            "{:?}",
+            emit.functions
+        );
+        assert!(
+            emit.generated_rs.contains("pub fn fn_echo"),
+            "{}",
+            emit.generated_rs
+        );
+    }
+
+    #[test]
     fn rejects_out_of_subset_handlers_by_name() {
-        let err = emit_api_module("fn add(delta int) int { return delta }\n")
-            .expect_err("param handler must be rejected");
-        assert!(err.contains("zero-param"), "{err}");
+        let err = emit_api_module("fn bad(v float) int { return 0 }\n")
+            .expect_err("unsupported param type must be rejected");
+        assert!(
+            err.contains("unsupported type") || err.contains("diagnostics"),
+            "{err}"
+        );
         let err = emit_api_module("fn thing(none Nothing) int { return 0 }\n")
             .expect_err("unknown types must be rejected");
         assert!(
