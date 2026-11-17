@@ -189,7 +189,7 @@ impl WithProgramExit for ApiReply {
                 ApiReply::Full {
                     status,
                     headers,
-                    body,
+                    body: _,
                 },
                 ace_av_core::contract::Value::I32(code),
             ) if code != 0 => {
