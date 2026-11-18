@@ -117,8 +117,10 @@ impl TransportConfig {
         cfg
     }
 
-    /// PLAN-736 AC-03: 服务配置驱动的预算（显式面；env 不再参与——单一来源）。
-    pub(crate) fn from_service_config(cfg: &crate::http_service_config::HttpServiceConfig) -> Self {
+    /// PLAN-983 C0（982 `--stack web` 交接件 c）：**公开的** `HttpServiceConfig`
+    /// → `TransportConfig` 单一映射（预算/超时/排水/连接上限取自配置；env 不参与）。
+    /// 策略面（CORS/可观察/关停绑定）用 [`Self::from_service_config_with_policy`]。
+    pub fn from_service_config(cfg: &crate::http_service_config::HttpServiceConfig) -> Self {
         let l = &cfg.limits;
         Self {
             max_header_buf: l.header_buf_bytes,
@@ -131,6 +133,18 @@ impl TransportConfig {
             max_connections: l.max_connections,
             service: None,
         }
+    }
+
+    /// 同上 + 装配服务策略面（`service = Some(ServiceRuntime)`，与 legacy serve
+    /// 的 transport 面等价）。嵌入方持 `Arc<HttpServiceConfig>` 时的一站式入口
+    /// （982 `--stack web` 用它把真实服务配置接进 auto-web 宿主）。
+    pub fn from_service_config_with_policy(
+        config: std::sync::Arc<crate::http_service_config::HttpServiceConfig>,
+    ) -> Self {
+        let runtime = std::sync::Arc::new(crate::http_service_config::ServiceRuntime::new(config));
+        let mut cfg = Self::from_service_config(&runtime.config);
+        cfg.service = Some(runtime);
+        cfg
     }
 }
 
@@ -1530,3 +1544,40 @@ mod bridge_tests {
         );
     }
 }
+
+// PLAN-983 C0（982 `--stack web` 交接件 c）：公开 `HttpServiceConfig` →
+// `TransportConfig` 映射的永久用例（预算单源；策略面装配）。
+#[cfg(test)]
+mod service_config_mapping_tests {
+    use super::*;
+
+    #[test]
+    fn service_config_maps_into_transport_budget_and_policy() {
+        let config = crate::http_service_config::resolve_service_config(
+            r#"{"profile":"development","limits":{"max_connections":7,"max_inflight_requests":3,"request_timeout_ms":1234,"drain_timeout_ms":100,"body_limit_bytes":4096}}"#,
+            None,
+        )
+        .expect("service config parses");
+
+        // 显式预算面：单一来源是 HttpServiceConfig（env 不参与）。
+        let plain = TransportConfig::from_service_config(&config);
+        assert_eq!(plain.max_connections, 7);
+        assert_eq!(plain.queue_capacity, 3);
+        assert_eq!(plain.request_timeout, Duration::from_millis(1234));
+        assert_eq!(plain.shutdown_drain, Duration::from_millis(100));
+        assert_eq!(plain.body_limit, 4096);
+        assert!(
+            plain.service.is_none(),
+            "plain mapping carries no policy runtime"
+        );
+
+        // 一站式策略面：等价 legacy serve 的 transport 装配。
+        let with_policy =
+            TransportConfig::from_service_config_with_policy(std::sync::Arc::new(config));
+        assert_eq!(with_policy.max_connections, 7);
+        let runtime = with_policy.service.expect("policy runtime attached");
+        assert_eq!(runtime.config.limits.max_connections, 7);
+        assert_eq!(runtime.config.limits.drain_timeout_ms, 100);
+    }
+}
+

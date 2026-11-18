@@ -40,7 +40,8 @@ impl AvServiceReceipt {
 
     /// legacy 派发数：文件通道臂无 legacy 路径，恒为 0。
     pub fn legacy_dispatches(&self) -> u64 {
-        self.legacy_dispatches.load(std::sync::atomic::Ordering::SeqCst)
+        self.legacy_dispatches
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
