@@ -51,6 +51,21 @@ impl AvServiceEngine {
     /// 注入 scratch 目录（程序以绝对路径 open 请求/响应文件；Win32 面路径
     /// 走 `file_open_w16`，scratch 由调用方保证 ASCII——同 A 腿约束）。
     pub fn new(source: &str, scratch_root: &Path) -> Result<Self, String> {
+        Self::new_with_grants(
+            source,
+            scratch_root,
+            vec!["platform.file".to_string(), "platform.mem".to_string()],
+        )
+    }
+
+    /// PLAN-983 C0-A：显式授权面——嵌入方按真实业务源声明 grants
+    /// （如读取生产 env 配置需要 `platform.env`）。授权在每次运行前由
+    /// `execute_platform` 重新核对，结构字符不携带权限。
+    pub fn new_with_grants(
+        source: &str,
+        scratch_root: &Path,
+        grants: Vec<String>,
+    ) -> Result<Self, String> {
         let scratch = scratch_root.join("av-service");
         std::fs::create_dir_all(&scratch).map_err(|e| format!("av service scratch dir: {e}"))?;
         let scratch_text = scratch
@@ -75,7 +90,7 @@ impl AvServiceEngine {
             program,
             backend: ace_av_core::platform_io::Win32PlatformIo::default(),
             limits: Self::service_limits(),
-            grants: vec!["platform.file".to_string(), "platform.mem".to_string()],
+            grants,
             scratch,
             routes,
         })

@@ -792,3 +792,163 @@ mod av_text_p983 {
         });
     }
 }
+
+// ---------------------------------------------------------------------------
+// PLAN-983 C0-A（2026-11-18 用户指令）：jade-garden `GET /api/workspace` 的
+// **可执行 AV 业务源**（auto-down 仓 `back/auto/av/workspace_service.at`）直连
+// 验收——auto-web `serve_av` + 文件通道引擎，真实 TCP，字节级 JSON/失败/清理。
+// 源=消费者仓唯一副本（不复制进本仓）；外部 checkout 缺失时具名失败。
+// 982 CLI 接线到位后同一源再由 `auto service` 真 CLI 复验（不在本用例）。
+// ---------------------------------------------------------------------------
+mod c0_workspace_p983 {
+    use super::*;
+
+    fn consumer_source() -> std::path::PathBuf {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = std::env::var("AUTO_DOWN_ROOT")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| manifest.join("../../../auto-down"));
+        root.join("jade-garden/back/auto/av/workspace_service.at")
+    }
+
+    fn raw_request(port: u16, request: &str) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.set_nodelay(true).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn body_of(response: &str) -> &str {
+        response
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or("")
+    }
+
+    #[test]
+    fn jade_workspace_route_serves_exact_json_from_the_consumer_av_source() {
+        use std::future::Future;
+        let source_path = consumer_source();
+        let source = std::fs::read_to_string(&source_path).unwrap_or_else(|e| {
+            panic!(
+                "consumer AV source missing at {} (set AUTO_DOWN_ROOT to the auto-down checkout): {e}",
+                source_path.display()
+            )
+        });
+        // 直连验收的 grants：file（staged/响应文件）+ mem + env（生产配置入口）。
+        let scratch = tempfile::tempdir().unwrap();
+        let engine = auto_web::av_service::AvServiceEngine::new_with_grants(
+            &source,
+            scratch.path(),
+            vec![
+                "platform.file".to_string(),
+                "platform.mem".to_string(),
+                "platform.env".to_string(),
+            ],
+        )
+        .expect("compile the consumer AV workspace source");
+        assert_eq!(engine.routes().len(), 1, "{:?}", engine.routes());
+        assert_eq!(engine.routes()[0].method, "GET");
+        assert_eq!(engine.routes()[0].path, "/api/workspace");
+
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().to_string_lossy().replace('\\', "/");
+        // 期望 wire = 原 axum handler 的 serde_json 字节：wiki_dir 走 Windows
+        // `PathBuf::join` ⇒ 单反斜杠分隔，JSON 里写成 `\\`。
+        let wiki_dir = format!("{root}\\wiki");
+        let expected = serde_json::json!({ "root": root, "wiki_dir": wiki_dir }).to_string();
+        let nulls = r#"{"root":null,"wiki_dir":null}"#.to_string();
+        // 生产配置入口：未设置 ⇒ null 形态（与 01-workspace.spec.ts 拦截 oracle 同形）。
+        std::env::set_var("JADE_GARDEN_DEFAULT_WORKSPACE", &root);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut config = auto_web::http_transport::TransportConfig::from_env();
+        config.service = None;
+        config.shutdown_drain = Duration::from_millis(200);
+        let (stop, shutdown_rx) = tokio::sync::watch::channel(false);
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async move {
+            let addr = format!("127.0.0.1:{port}");
+            let mut service = Box::pin(auto_web::http_server::serve_av(
+                engine,
+                &addr,
+                config,
+                shutdown_rx,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(service.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "av service never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let client = tokio::task::spawn_blocking(move || {
+                let request =
+                    "GET /api/workspace HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+                let response = raw_request(port, request);
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert!(
+                    response
+                        .to_ascii_lowercase()
+                        .contains("content-type: application/json"),
+                    "{response}"
+                );
+                assert_eq!(body_of(&response), expected, "{response}");
+                // 同请求重复：字节稳定（同一已编译源的逐请求运行）。
+                let again = raw_request(port, request);
+                assert_eq!(body_of(&again), expected, "{again}");
+                // 未配置工作区：null 形态（不是 500/空体）。
+                std::env::remove_var("JADE_GARDEN_DEFAULT_WORKSPACE");
+                let response = raw_request(port, request);
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(body_of(&response), nulls, "{response}");
+                // 未声明路由：404 空体（不派生/不回落 d_main）。
+                let response = raw_request(
+                    port,
+                    "GET /api/nope HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                );
+                assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+                assert_eq!(body_of(&response), "");
+                eprintln!(
+                    "✓ C0-A workspace receipt: exact JSON `{expected}`; null form; 404 pre-dispatch"
+                );
+                port
+            });
+            let client_port = tokio::select! {
+                port = client => port.expect("c0 workspace client"),
+                _ = &mut service => panic!("av service exited before the client finished"),
+            };
+
+            stop.send(true).unwrap();
+            service.await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "port never released after shutdown"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+}
