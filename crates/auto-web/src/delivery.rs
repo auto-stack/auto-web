@@ -62,7 +62,10 @@ const ROOT_INPUT_FILES: [&str; 7] = [
     "stdlib/contracts/compatibility.toml",
     "docs/schema/aura.at",
 ];
-const ROOT_INPUT_DIRS: [&str; 1] = ["stdlib/auto"];
+// PLAN-983 r25：ace-core 在编译期 include 两个仓级输入——族内
+// `experimental/ace/grammars/`（auto-source.at 等，5 上相对锚）与根
+// `stdlib/ace/`（std/sys 的 .at，7 上相对锚到仓根）。随 SDK 镜像。
+const ROOT_INPUT_DIRS: [&str; 3] = ["stdlib/auto", "stdlib/ace", "experimental/ace/grammars"];
 /// Data-only trees mirrored into the sdk that belong to the facade crate's
 /// test corpus: `auto-lang-core` embeds `crates/auto-lang/test/cases/**`
 /// inputs at compile time (PLAN-888 governance / ACE M1 oracle). The
@@ -172,8 +175,20 @@ fn classify_closure(
             packages.insert(name.clone(), (rel_posix, "auto-lang".to_string()));
             continue;
         }
+
         if let Some((vendor, _)) = VENDOR_TREES.iter().find(|(vendor, _)| vendor == name) {
             vendors.push(*vendor);
+            continue;
+        }
+        // PLAN-983 r25（用户裁定）：ACE 族位于 `experimental/ace/crates/<dir>`
+        // （包名带 `ace-` 前缀、目录名不带——semantics-contract 先例），清单为
+        // **纯 sibling 相对依赖 + 内联元数据**（无跨仓锚、无 workspace 继承）。
+        // 按**真实来源路径**整子树前缀投影进 SDK：族内 `../x` 锚在 bundle 内
+        // 继续解析；workspace members 投影依 installed 相对路径自然覆盖。983
+        // 的 35b9e47 起把 ACE 引入生产闭包后此布局成为合法成员来源；其他
+        // 未知布局拒绝保持。
+        if rel_posix.starts_with("experimental/ace/crates/") {
+            packages.insert(name.clone(), (rel_posix, "auto-lang".to_string()));
             continue;
         }
         return Err(format!("闭包源布局不识别：{name} -> {rel_posix}").into());
@@ -385,6 +400,13 @@ fn rewrite_crate_manifest(manifest: &Path) -> AutoResult<()> {
         .map_err(|e| format!("读取清单失败 {}: {e}", manifest.display()))?;
     let rewritten = text
         .replace("../../../auto-lang/crates/", "../")
+        // PLAN-983 r25：auto-web 的 ACE 锚（三上到语言仓 experimental 子树）
+        // 重写为 bundle 内同级 sdk 子树；lang 仓 crates/ 的两上 ACE 锚
+        // （如 auto-lang-core→semantics-contract）深度天然相同，无需改写。
+        .replace(
+            "../../../auto-lang/experimental/ace/crates/",
+            "../../experimental/ace/crates/",
+        )
         .replace("../../../auto-web/crates/", "../")
         .replace("../../../auto-ui/crates/", "../");
     if rewritten != text {

@@ -1580,4 +1580,3 @@ mod service_config_mapping_tests {
         assert_eq!(runtime.config.limits.drain_timeout_ms, 100);
     }
 }
-

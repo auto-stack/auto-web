@@ -983,9 +983,9 @@ mod plan326_tests {
         fn start_example_api_server(example: &str, port: u16) -> u16 {
             clear_http_routes();
             std::env::set_var("AUTO_HTTP_PORT", port.to_string());
-            let repo_root = crate::test_language_root();
-            let entry = repo_root
-                .join("examples/ui")
+            // PLAN-983 r25：样例根=auto-ui（PLAN-007 迁仓；AUTO_UI_ROOT →
+            // 组内 sibling → 语言仓旧位，见 test_examples_ui_root）。
+            let entry = crate::test_examples_ui_root()
                 .join(example)
                 .join("src/back/api.at");
             let source = std::fs::read_to_string(&entry)
@@ -1739,11 +1739,14 @@ fn produced_count() int { produced }
                 "initial list: {initial}"
             );
             let notes: serde_json::Value = serde_json::from_str(body_of(&initial)).unwrap();
-            assert!(notes
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|n| n["title"] == "Welcome"));
+            assert!(
+                notes
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|n| n["title"] == "Welcome"),
+                "015 seed missing Welcome: {notes}"
+            );
 
             let created = http_post_json_with_headers(
                 port,
@@ -2016,7 +2019,7 @@ fn to_handler() int {
         /// author-from-token) is the verbatim 023 source.
         #[test]
         fn e2e_b1_realworld_token_auth() {
-            let back = crate::test_language_root().join("examples/ui/023-realworld/src/back");
+            let back = crate::test_examples_ui_root().join("023-realworld/src/back");
             let api_src = match std::fs::read_to_string(back.join("api.at")) {
                 Ok(s) => s,
                 Err(e) => {

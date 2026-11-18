@@ -6632,8 +6632,12 @@ pub fn choose(flag bool, s str) int {\n    if flag {\n        return s.len()\n  
             "outer module call must qualify:
 {api_rs}"
         );
+        // PLAN-983 r25：str 长度的生成写法演进为 chars().count() 计数——
+        // 两种拼法都证明"内层长度操作用的是被遮蔽的局部 repository"
+        // （F-742-R2-02 的作用域语义不变；模块限定正控与负控保持）。
         assert!(
-            api_rs.contains("repository.len()"),
+            api_rs.contains("repository.len()")
+                || api_rs.contains("(repository.chars().count() as i64)"),
             "sub-block local shadow must keep its method call:
 {api_rs}"
         );

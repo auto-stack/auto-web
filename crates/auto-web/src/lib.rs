@@ -80,6 +80,35 @@ pub(crate) fn test_language_root() -> std::path::PathBuf {
     root
 }
 
+/// PLAN-983 r25（2026-11-19，用户核查）：`examples/ui/<nnn>` 的唯一受跟踪
+/// 位置是 **auto-ui**（PLAN-007 迁仓）——旧读法经 `test_language_root()`
+/// 依赖语言仓主检出里的未跟踪副本，干净树/组树必红。解析序：
+/// `AUTO_UI_ROOT`（四仓门注入）→ 组内 sibling `auto-ui` → 语言仓旧位
+/// （主检出未跟踪副本，兼容既有本地形态）。解析后断言目标存在（具名）。
+#[cfg(test)]
+pub(crate) fn test_examples_ui_root() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("AUTO_UI_ROOT") {
+        let examples = std::path::PathBuf::from(root).join("examples/ui");
+        assert!(
+            examples.is_dir(),
+            "AUTO_UI_ROOT has no examples/ui: {}",
+            examples.display()
+        );
+        return examples;
+    }
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sibling = manifest.join("../../../auto-ui/examples/ui");
+    if sibling.is_dir() {
+        return sibling;
+    }
+    let legacy = crate::test_language_root().join("examples/ui");
+    assert!(
+        legacy.is_dir(),
+        "examples/ui not found under AUTO_UI_ROOT, the auto-ui sibling, or the language root"
+    );
+    legacy
+}
+
 #[cfg(all(test, feature = "test-http-e2e"))]
 fn run(code: &str) -> auto_lang_core::AutoResult<String> {
     install_http_service_host_if_absent();
