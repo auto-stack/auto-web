@@ -841,30 +841,52 @@ mod c0_workspace_p983 {
                 source_path.display()
             )
         });
-        // 直连验收的 grants：file（staged/响应文件）+ mem + env（生产配置入口）。
+        // 直连验收的 grants：file（staged/响应文件）+ file.path（canonical/
+        // 目录枚举/原子替换）+ mem + env（生产配置入口）。
         let scratch = tempfile::tempdir().unwrap();
         let engine = auto_web::av_service::AvServiceEngine::new_with_grants(
             &source,
             scratch.path(),
             vec![
                 "platform.file".to_string(),
+                "platform.file.path".to_string(),
                 "platform.mem".to_string(),
                 "platform.env".to_string(),
             ],
         )
         .expect("compile the consumer AV workspace source");
-        assert_eq!(engine.routes().len(), 1, "{:?}", engine.routes());
+        // r20（982 文本路由）：两条 `#[api]` 路由——GET（0 参=文件通道）+
+        // POST open（单借用 `str` 参=文本路由）。
+        assert_eq!(engine.routes().len(), 2, "{:?}", engine.routes());
         assert_eq!(engine.routes()[0].method, "GET");
         assert_eq!(engine.routes()[0].path, "/api/workspace");
+        assert_eq!(engine.routes()[1].method, "POST");
+        assert_eq!(engine.routes()[1].path, "/api/workspace/open");
+        let receipt = engine.receipt();
 
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().to_string_lossy().replace('\\', "/");
+        // r14 基线：POST open 的响应是 Windows canonical（`\\?\`）形态。
+        let canonical = std::fs::canonicalize(workspace.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let open_expected = serde_json::json!({
+            "root": canonical,
+            "wiki_dir": format!("{canonical}\\wiki"),
+        })
+        .to_string();
         // 期望 wire = 原 axum handler 的 serde_json 字节：wiki_dir 走 Windows
         // `PathBuf::join` ⇒ 单反斜杠分隔，JSON 里写成 `\\`。
         let wiki_dir = format!("{root}\\wiki");
         let expected = serde_json::json!({ "root": root, "wiki_dir": wiki_dir }).to_string();
         let nulls = r#"{"root":null,"wiki_dir":null}"#.to_string();
         // 生产配置入口：未设置 ⇒ null 形态（与 01-workspace.spec.ts 拦截 oracle 同形）。
+        let config_file = scratch.path().with_file_name("p983-c0-config.json");
+        std::env::set_var(
+            "JADE_GARDEN_CONFIG",
+            config_file.to_string_lossy().replace('\\', "/"),
+        );
         std::env::set_var("JADE_GARDEN_DEFAULT_WORKSPACE", &root);
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -899,7 +921,34 @@ mod c0_workspace_p983 {
                 assert!(Instant::now() < deadline, "av service never listened");
                 std::thread::sleep(Duration::from_millis(20));
             }
+            let client_receipt = std::sync::Arc::clone(&receipt);
+            let client_scratch = scratch.path().to_path_buf();
+            let client_config = config_file.clone();
             let client = tokio::task::spawn_blocking(move || {
+                // r20（PLAN-983，用户指令）：**POST 先行（文本路由）**——
+                // 请求体作为借用 `str` 实参进组合入口，且此时**尚未发生任何
+                // 文件通道派发**，请求暂存文件必须不存在（区分性证据）。
+                let body = format!("{{\"root\":\"{root}\"}}");
+                let post = format!(
+                    "POST /api/workspace/open HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let response = raw_request(port, &post);
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(body_of(&response), open_expected, "{response}");
+                assert_eq!(client_receipt.combined_entry_dispatches(), 1);
+                assert_eq!(client_receipt.av_dispatches(), 1);
+                assert!(
+                    !client_scratch.join("av-service/p983-req.txt").exists(),
+                    "text route must not stage the request file"
+                );
+                assert!(
+                    client_scratch.join("av-service/p983-resp.txt").exists(),
+                    "response file is the outbound face"
+                );
+                // POST 持久化了配置；移除后 GET 回到 env 回退形态（后续断言沿用）。
+                std::fs::remove_file(&client_config).expect("config written by the POST");
                 let request =
                     "GET /api/workspace HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
                 let response = raw_request(port, request);
@@ -927,7 +976,7 @@ mod c0_workspace_p983 {
                 assert!(response.starts_with("HTTP/1.1 404"), "{response}");
                 assert_eq!(body_of(&response), "");
                 eprintln!(
-                    "✓ C0-A workspace receipt: exact JSON `{expected}`; null form; 404 pre-dispatch"
+                    "✓ C0-A workspace receipt: text-route POST `{open_expected}` (no staged request); exact JSON `{expected}`; null form; 404 pre-dispatch"
                 );
                 port
             });
@@ -938,6 +987,16 @@ mod c0_workspace_p983 {
 
             stop.send(true).unwrap();
             service.await.unwrap();
+            // r20 收尾核对：combined 停在 1（只有 POST 走文本路由；GET 三次
+            // 都是文件通道，不增文本计数），av ≥ 4；GET 的文件通道在场
+            // （请求暂存文件此时存在——它只在文件通道派发时写）。
+            assert_eq!(receipt.combined_entry_dispatches(), 1);
+            assert!(receipt.av_dispatches() >= 4, "av dispatches: {}", receipt.av_dispatches());
+            assert_eq!(receipt.legacy_dispatches(), 0);
+            assert!(
+                scratch.path().join("av-service/p983-req.txt").exists(),
+                "GET file channel stages the request file"
+            );
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {

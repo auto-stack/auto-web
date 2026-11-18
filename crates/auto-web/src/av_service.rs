@@ -26,12 +26,15 @@ use crate::vm::host_capabilities::http_service::messages::{
 use std::path::{Path, PathBuf};
 
 /// PLAN-983 C0 CLI 切片：AV 服务收据——宿主/嵌入方在 serve 前克隆句柄，
-/// 服务结束后核对 `av_dispatches` / `legacy_dispatches`（后者是结构常量 0：
-/// 文件通道臂不持有 `Rc<AutoVM>`，没有 legacy 派发路径）。
+/// 服务结束后核对 `av_dispatches` / `legacy_dispatches` /（983 r20）
+/// `combined_entry_dispatches`（legacy 是结构常量 0：本臂不持有
+/// `Rc<AutoVM>`；combined 计**文本路由**派发——证明请求体走了
+/// `execute_entry_text_platform` 而非文件通道暂存）。
 #[derive(Debug, Default)]
 pub struct AvServiceReceipt {
     av_dispatches: std::sync::atomic::AtomicU64,
     legacy_dispatches: std::sync::atomic::AtomicU64,
+    combined_entry_dispatches: std::sync::atomic::AtomicU64,
 }
 
 impl AvServiceReceipt {
@@ -43,6 +46,14 @@ impl AvServiceReceipt {
     /// legacy 派发数：文件通道臂无 legacy 路径，恒为 0。
     pub fn legacy_dispatches(&self) -> u64 {
         self.legacy_dispatches
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// 经 982 组合文本入口（`execute_entry_text_platform`）执行的**文本
+    /// 路由**派发数（983 r20）：请求体作为借用 `str` 实参进入，**不写
+    /// `p983-req.txt`**（文件通道专属）。0 参路由（GET 等）仍走文件通道。
+    pub fn combined_entry_dispatches(&self) -> u64 {
+        self.combined_entry_dispatches
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 }
@@ -209,6 +220,9 @@ impl AvServiceEngine {
     /// I/O**（授权前置）+ 响应（响应文件读回，同文件通道臂）。缺授权在执行前
     /// 具名拒绝；非法 UTF-8 体、执行失败都映射为具名 500。
     fn dispatch_text(&mut self, idx: usize, request: &ApiRequest) -> ApiReply {
+        self.receipt
+            .combined_entry_dispatches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _ = std::fs::remove_file(self.scratch.join(RESPONSE_FILE));
         let module = &self.text_modules[idx].2;
         let cancel = ace_av_core::av::CancelFlag::new(false);
