@@ -952,3 +952,251 @@ mod c0_workspace_p983 {
         });
     }
 }
+
+// ---------------------------------------------------------------------------
+// PLAN-982（组合入口，2026-11-18 用户裁定）：`POST /api/workspace/open` 接到
+// **文本路由**——`#[api]` 的 fn 形参恰为单个借用 `str` 时，请求体作为运行时
+// 文本实参交给 `execute_entry_text_platform`（授权前置 + 平台台账 + arena 归零，
+// 982 通用入口）。handler 在**同一次调用**里做目录检查（`path_attrs_w16`，
+// 1041 纪律：UTF-16LE 暂存在 Auto 源内）并把响应写响应文件（协议不变）。
+// 真实 TCP；同一驻留产物服务两个请求（存在目录 ⇒ 200；不存在 ⇒ 404）。
+// ---------------------------------------------------------------------------
+mod c0_workspace_open_p982 {
+    use super::*;
+
+    const SOURCE: &str = r#"
+#[api(method = "GET", path = "/api/workspace")]
+fn api_workspace() int { return 0 }
+
+#[api(method = "POST", path = "/api/workspace/open")]
+fn api_workspace_open(path str) int {
+    let n = path.len()
+    if n <= 0 { return 1 }
+    let region = mem_alloc((n * 2 + 2) * 2)
+    if region <= 0 { return 2 }
+    var units = 0
+    var i = 0
+    for i < n {
+        let cp = path.char_at(i).to_codepoint()
+        if cp >= 65536 {
+            let v = cp - 65536
+            let hi = 55296 + v / 1024
+            let lo = 56320 + v % 1024
+            let e1 = mem_write_u8(region, units * 2, hi % 256)
+            if e1 != 0 { return 3 }
+            let e2 = mem_write_u8(region, units * 2 + 1, (hi / 256) % 256)
+            if e2 != 0 { return 3 }
+            let e3 = mem_write_u8(region, units * 2 + 2, lo % 256)
+            if e3 != 0 { return 3 }
+            let e4 = mem_write_u8(region, units * 2 + 3, (lo / 256) % 256)
+            if e4 != 0 { return 3 }
+            units = units + 2
+        } else {
+            let e1 = mem_write_u8(region, units * 2, cp % 256)
+            if e1 != 0 { return 3 }
+            let e2 = mem_write_u8(region, units * 2 + 1, (cp / 256) % 256)
+            if e2 != 0 { return 3 }
+            units = units + 1
+        }
+        i = i + 1
+    }
+    let attrs = path_attrs_w16(region, 0, units)
+    let f1 = mem_free(region)
+    if f1 != 0 { return 4 }
+    // Win32 `GetFileAttributesW` 对不存在的路径回 INVALID_FILE_ATTRIBUTES +
+    // not-found 系 errno——平台层统一映射 `ERR_OS_FAILED`(-8)。业务上的
+    // "没有这个目录" ⇒ 404；其它负值原样上抛（宿主映射为具名 500）。
+    if attrs == -8 { return write_not_found() }
+    if attrs < 0 { return attrs }
+    // 存在：GetFileAttributesW 的 directory 位（bit0）。
+    let is_dir = attrs - (attrs / 2) * 2
+    if is_dir == 0 { return write_not_found() }
+    return write_opened()
+}
+
+fn write_ascii(region int, at int, text Str) int {
+    var p = at
+    let n = text.len()
+    var i = 0
+    for i < n {
+        let cp = text.char_at(i).to_codepoint()
+        let _w = mem_write_u8(region, p, cp % 256)
+        p = p + 1
+        i = i + 1
+    }
+    return p
+}
+
+// ASCII 文本 → UTF-16LE 单元（w16 打开路径的 1041 纪律：每码点两字节小端）。
+fn stage_ascii_w16(text Str, region int) int {
+    let n = text.len()
+    var i = 0
+    for i < n {
+        let cp = text.char_at(i).to_codepoint()
+        let _a = mem_write_u8(region, i * 2, cp % 256)
+        let _b = mem_write_u8(region, i * 2 + 1, (cp / 256) % 256)
+        i = i + 1
+    }
+    return n
+}
+
+fn write_framed(status Str, body Str) int {
+    let region = mem_alloc(4096)
+    if region <= 0 { return 6 }
+    let head Str = status + "Content-Type: application/json\r\nConnection: close\r\n\r\n"
+    let hn = write_ascii(region, 0, head)
+    let bn = write_ascii(region, hn, body)
+    let pr = mem_alloc(256)
+    let units = stage_ascii_w16("{scratch}/p983-resp.txt", pr)
+    let h = file_open_w16(pr, 0, units, 14)
+    let _f = mem_free(pr)
+    if h <= 0 { return 7 }
+    let _w1 = file_write_some(h, region, 0, hn)
+    let _w2 = file_write_some(h, region, hn, bn - hn)
+    let _c = file_close(h)
+    let _fr = mem_free(region)
+    return 0
+}
+
+fn write_opened() int {
+    return write_framed("HTTP/1.1 200 OK\r\n", "{\"opened\":true}")
+}
+
+fn write_not_found() int {
+    return write_framed("HTTP/1.1 404 Not Found\r\n", "{\"error\":\"no such directory\"}")
+}
+
+fn main() int { return 0 }
+"#;
+
+    fn raw_request(port: u16, request: &str) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.set_nodelay(true).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    fn body_of(response: &str) -> &str {
+        response
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or("")
+    }
+
+    #[test]
+    fn workspace_open_receives_the_body_as_a_borrowed_str_and_answers() {
+        use std::future::Future;
+        let scratch = tempfile::tempdir().unwrap();
+        let engine = auto_web::av_service::AvServiceEngine::new_with_grants(
+            SOURCE,
+            scratch.path(),
+            vec![
+                "platform.file".to_string(),
+                "platform.file.path".to_string(),
+                "platform.mem".to_string(),
+            ],
+        )
+        .expect("the two-route source compiles (one file channel, one text route)");
+        // 路由表两条；文本路由按 fn 形参识别（机械文本扫描，无第二解析器）。
+        assert_eq!(engine.routes().len(), 2, "{:?}", engine.routes());
+        let receipt = engine.receipt();
+
+        let workspace = tempfile::tempdir().unwrap();
+        let ws = workspace.path().to_string_lossy().replace('\\', "/");
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut config = auto_web::http_transport::TransportConfig::from_env();
+        config.service = None;
+        config.shutdown_drain = Duration::from_millis(200);
+        let (stop, shutdown_rx) = tokio::sync::watch::channel(false);
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async move {
+            let addr = format!("127.0.0.1:{port}");
+            let mut service = Box::pin(auto_web::http_server::serve_av(
+                engine,
+                &addr,
+                config,
+                shutdown_rx,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(service.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "av service never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let client = tokio::task::spawn_blocking(move || {
+                // (1) 存在的目录 ⇒ 200 {"opened":true}——body 作为借用 str
+                // 走 path_attrs_w16 目录检查（授权 platform.file.path）。
+                let open = format!(
+                    "POST /api/workspace/open HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ws.len(),
+                    ws
+                );
+                let response = raw_request(port, &open);
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(body_of(&response), "{\"opened\":true}", "{response}");
+                // (2) 同一驻留产物、第二请求：不存在的目录 ⇒ 404（按内容分流）。
+                let missing = format!("{ws}/no-such-dir-p982");
+                let open2 = format!(
+                    "POST /api/workspace/open HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    missing.len(),
+                    missing
+                );
+                let response2 = raw_request(port, &open2);
+                assert!(response2.starts_with("HTTP/1.1 404"), "{response2}");
+                assert_eq!(
+                    body_of(&response2),
+                    "{\"error\":\"no such directory\"}",
+                    "{response2}"
+                );
+                // (3) 记账：两次都派发到 AV 文本路由；legacy 恒 0。
+                assert!(
+                    receipt.av_dispatches() >= 2,
+                    "both requests dispatched to AV: {}",
+                    receipt.av_dispatches()
+                );
+                assert_eq!(receipt.legacy_dispatches(), 0);
+                eprintln!(
+                    "✓ workspace/open receipt: body->borrowed str, dir check by grants, 200/404, av={} legacy=0",
+                    receipt.av_dispatches()
+                );
+                port
+            });
+            let client_port = tokio::select! {
+                port = client => port.expect("workspace open client"),
+                _ = &mut service => panic!("av service exited before the client finished"),
+            };
+
+            stop.send(true).unwrap();
+            service.await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "port never released after shutdown"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+}
