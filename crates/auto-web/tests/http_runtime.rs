@@ -612,3 +612,183 @@ mod av_service_p983 {
         });
     }
 }
+
+// ---------------------------------------------------------------------------
+// PLAN-983（2026-11-18 用户裁定切片）：AV 文本入口生产栈——编译一次，
+// 每请求把查询串（百分号解码后）+ UTF-8 体交给同一份
+// `fn main(query str, body str) int`（execute_entry_text）。真实 TCP 消费；
+// 等字节长度 `中文`/`日文` 按内容分流；产物复用计数；av_dispatches>0 且
+// legacy_dispatches=0；shutdown 释放端口。
+// ---------------------------------------------------------------------------
+mod av_text_p983 {
+    use super::*;
+    use auto_web::vm::host_capabilities::http_service::messages::HttpRoute;
+
+    fn body_of(response: &str) -> &str {
+        response
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or("")
+    }
+
+    fn get(port: u16, path: &str) -> String {
+        raw_request(
+            port,
+            &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+    }
+
+    fn post(port: u16, path: &str, body: &str) -> String {
+        raw_request(
+            port,
+            &format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        )
+    }
+
+    fn raw_request(port: u16, request: &str) -> String {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        socket.set_nodelay(true).unwrap();
+        socket.write_all(request.as_bytes()).unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn av_text_entry_reuses_one_compiled_handler_and_branches_by_content() {
+        use std::future::Future;
+        // 前置事实：两个查询值等字节长度、不同内容（UTF-8 均 6 字节）。
+        assert_eq!("中文".len(), 6);
+        assert_eq!("日文".len(), 6);
+
+        let source = include_str!("fixtures/ace-p983/av-text-service.at");
+        let routes = vec![
+            HttpRoute {
+                method: "GET".to_string(),
+                path: "/text".to_string(),
+                fn_name: "main".to_string(),
+            },
+            HttpRoute {
+                method: "POST".to_string(),
+                path: "/text".to_string(),
+                fn_name: "main".to_string(),
+            },
+        ];
+        let engine = auto_web::av_text_service::AvTextServiceEngine::new(source, "d_main", routes)
+            .expect("compile the text entry once");
+        assert_eq!(engine.routes().len(), 2, "{:?}", engine.routes());
+        let receipt = engine.receipt();
+        let fingerprint = receipt
+            .artifact_fingerprint()
+            .expect("compiled artifact fingerprint")
+            .to_string();
+        // 构造即编译一次；后续请求只执行。
+        assert_eq!(receipt.compile_count(), 1);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut config = auto_web::http_transport::TransportConfig::from_env();
+        config.service = None;
+        config.shutdown_drain = Duration::from_millis(200);
+        let (stop, shutdown_rx) = tokio::sync::watch::channel(false);
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&executor, async move {
+            let addr = format!("127.0.0.1:{port}");
+            let mut service = Box::pin(auto_web::http_server::serve_av_text(
+                engine,
+                &addr,
+                config,
+                shutdown_rx,
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(service.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "av text service never listened");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let client = tokio::task::spawn_blocking(move || {
+                // 查询串：同字节长度、不同内容 ⇒ 3/4（原始请求目标是百分号编码的 ASCII，
+                // 引擎解码后 handler 才看得到内容）。
+                let response = get(port, "/text?%E4%B8%AD%E6%96%87"); // 中文
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(body_of(&response), "3", "{response}");
+                let response = get(port, "/text?%E6%97%A5%E6%96%87"); // 日文
+                assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+                assert_eq!(body_of(&response), "4", "{response}");
+
+                // 请求体：同一字节长度、不同内容 ⇒ 1/2。
+                let response = post(port, "/text", "中文");
+                assert_eq!(body_of(&response), "1", "{response}");
+                let response = post(port, "/text", "日文");
+                assert_eq!(body_of(&response), "2", "{response}");
+
+                // 查询串 + 体同请求：两段真实请求文本落在同一 handler 的两参上。
+                let response = post(port, "/text?%E4%B8%AD%E6%96%87", "日文");
+                assert_eq!(body_of(&response), "2", "{response}");
+
+                // 受检拒绝：非法 UTF-8 在 handler 之前被拒 → 500 具名。
+                let response = get(port, "/text?%FF");
+                assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+                assert!(response.contains("not valid UTF-8"), "{response}");
+
+                // 未声明路由：404（不派发、不计入 av_dispatches）。
+                let response = get(port, "/missing");
+                assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+                port
+            });
+            let client_port = tokio::select! {
+                port = client => port.expect("av text service client"),
+                _ = &mut service => panic!("av text service exited before the client finished"),
+            };
+            // 收据：5 次成功（2 查询 + 2 体 + 1 组合）+ 1 次入口内受检拒绝 =
+            // 6 次 AV 派发；一次编译；产物指纹不变；legacy 派发 0（该臂无
+            // legacy 路径）。
+            assert_eq!(receipt.av_dispatches(), 6, "av dispatch count");
+            assert_eq!(receipt.legacy_dispatches(), 0, "legacy dispatch count");
+            assert_eq!(receipt.compile_count(), 1, "one compiled artifact");
+            assert_eq!(
+                receipt.artifact_fingerprint(),
+                Some(fingerprint.as_str()),
+                "requests reuse the same compiled artifact"
+            );
+            eprintln!(
+                "✓ AV text service receipt: av_dispatches={} legacy_dispatches={} compile_count={} artifact_fingerprint={fingerprint} entry=d_main",
+                receipt.av_dispatches(),
+                receipt.legacy_dispatches(),
+                receipt.compile_count(),
+            );
+            // shutdown：外部停止 → 排水 → 端口释放 + service 完结。
+            stop.send(true).unwrap();
+            service.await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if TcpListener::bind(("127.0.0.1", client_port)).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "port never released after shutdown"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+    }
+}

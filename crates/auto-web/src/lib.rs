@@ -62,6 +62,11 @@ pub mod ace_a2r_lane;
 /// 原样，AV 臂同步完成）。入口 `http_server::serve_av`。
 pub mod av_service;
 
+/// PLAN-983（2026-11-18 用户裁定切片）：AV **文本入口**生产栈——编译一次、
+/// 每请求把查询串 + UTF‑8 体交给同一份 `fn main(query str, body str) int`
+/// （`execute_entry_text`）。入口 `http_server::serve_av_text`。
+pub mod av_text_service;
+
 #[cfg(test)]
 pub(crate) fn test_language_root() -> std::path::PathBuf {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

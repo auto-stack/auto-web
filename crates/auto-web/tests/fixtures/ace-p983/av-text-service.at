@@ -1,0 +1,26 @@
+// PLAN-983（2026-11-18 用户裁定切片）：AV 文本入口生产栈 fixture。
+//
+// 契约（982 受检文本入口）：`fn main(query str, body str) int`
+// - query = HTTP 查询串（传输层给出原始请求目标，引擎百分号解码后交给 handler）；
+// - body  = UTF-8 请求体（可为空串）；
+// - 返回值按十进制文本写回 200 响应体。
+//
+// 等字节长度（`中文`/`日文` 均 6 个 UTF-8 字节）、不同内容 ⇒ 不同分支结果：
+// 体优先（1/2），其次查询串（3/4），其余 0。handler 内的字符串相等比较
+// 由 Text profile 提供（`ac.runtime.text.v1`，982 已证）。
+
+fn main(query str, body str) int {
+    if body == "中文" {
+        return 1
+    }
+    if body == "日文" {
+        return 2
+    }
+    if query == "中文" {
+        return 3
+    }
+    if query == "日文" {
+        return 4
+    }
+    return 0
+}

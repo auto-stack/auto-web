@@ -671,6 +671,7 @@ dependencies = [
  "ace-av",
  "ace-av-core",
  "ace-core",
+ "ace-lowering",
  "auto-generation-core",
  "auto-lang-core",
  "auto-media-core",

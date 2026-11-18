@@ -3100,6 +3100,24 @@ pub async fn serve_av(
     serve_with_engine(ServiceEngine::Av(Box::new(engine)), addr, cfg, shutdown_rx).await
 }
 
+/// PLAN-983（2026-11-18 文本入口切片）：AV 文本入口生产栈的 serve 入口——
+/// 同一 transport/owner 线程纪律；handler 是**同一份已编译**的
+/// `fn main(query str, body str) int`，每请求只执行（不重编译、不经文件）。
+pub async fn serve_av_text(
+    engine: crate::av_text_service::AvTextServiceEngine,
+    addr: &str,
+    cfg: super::http_transport::TransportConfig,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> crate::AutoResult<()> {
+    serve_with_engine(
+        ServiceEngine::AvText(Box::new(engine)),
+        addr,
+        cfg,
+        shutdown_rx,
+    )
+    .await
+}
+
 async fn serve_with_engine(
     engine: ServiceEngine,
     addr: &str,
@@ -3120,13 +3138,16 @@ async fn serve_with_engine(
 pub(crate) enum ServiceEngine {
     Legacy(std::rc::Rc<crate::vm::engine::AutoVM>),
     Av(Box<crate::av_service::AvServiceEngine>),
+    /// PLAN-983 文本入口切片：编译一次的 `fn main(query str, body str) int`，
+    /// 每请求 `execute_entry_text`（无文件通道、无 legacy 路径）。
+    AvText(Box<crate::av_text_service::AvTextServiceEngine>),
 }
 
 impl ServiceEngine {
     pub(crate) fn legacy(&self) -> Option<&std::rc::Rc<crate::vm::engine::AutoVM>> {
         match self {
             ServiceEngine::Legacy(vm) => Some(vm),
-            ServiceEngine::Av(_) => None,
+            ServiceEngine::Av(_) | ServiceEngine::AvText(_) => None,
         }
     }
 }
@@ -3146,6 +3167,7 @@ async fn serve_with_inner(
     {
         ServiceEngine::Legacy(_) => get_routes(),
         ServiceEngine::Av(av) => av.routes().to_vec(),
+        ServiceEngine::AvText(av) => av.routes().to_vec(),
     };
     let (req_tx, mut req_rx) = tokio::sync::mpsc::channel::<(
         ApiRequest,

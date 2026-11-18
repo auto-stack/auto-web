@@ -39,6 +39,9 @@ sha2="0.10"
 ace-core = { path = "../../../auto-lang/experimental/ace/crates/core" }
 ace-a2x-core = { path = "../../../auto-lang/experimental/ace/crates/a2x-core" }
 ace-a2x-rust = { path = "../../../auto-lang/experimental/ace/crates/a2x-rust" }
+# PLAN-983（2026-11-18 文本入口切片）：受检 lowering 共享 seam——编译一次
+# （Text profile → lower_checked_owned → MIR/ABC 准入），请求只执行。
+ace-lowering = { path = "../../../auto-lang/experimental/ace/crates/lowering" }
 # PLAN-983 B-AVSERVICE：AV 真服务执行器（文件通道形态；console 前门 +
 # run_platform，net974/A 腿同款纪律，生产执行臂）。
 ace-av = { path = "../../../auto-lang/experimental/ace/crates/av" }

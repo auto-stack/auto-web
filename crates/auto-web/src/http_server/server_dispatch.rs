@@ -377,6 +377,9 @@ pub(super) fn dispatch_owner_request_engine(
         super::ServiceEngine::Av(av) => {
             dispatch_owner_request_av(av, routes, api_req, reply_tx, scope_id)
         }
+        super::ServiceEngine::AvText(av) => {
+            dispatch_owner_request_av_text(av, routes, api_req, reply_tx, scope_id)
+        }
     }
 }
 
@@ -434,6 +437,66 @@ fn dispatch_owner_request_av(
     eprintln!(
         "[HTTP] {} {} [{}] → av-service (engine dispatch)",
         api_req.method, api_req.path, request_id
+    );
+    let _ = reply_tx.send(reply);
+}
+
+/// AV **文本入口**臂派发（PLAN-983，2026-11-18 用户裁定切片）：
+/// - 预处理与文件通道 AV 臂**逐字同形**（中间件/上传 501、未命中 404）；
+/// - 执行面=同一份已编译 handler（`fn main(query str, body str) int`），
+///   每请求 `execute_entry_text`，同步完成、永不 park；
+/// - 路由 miss **不派发**（不计入 `av_dispatches`）。
+fn dispatch_owner_request_av_text(
+    av: &mut crate::av_text_service::AvTextServiceEngine,
+    routes: &[HttpRoute],
+    api_req: ApiRequest,
+    reply_tx: tokio::sync::oneshot::Sender<ApiReply>,
+    scope_id: u64,
+) {
+    let _ = scope_id; // 文本臂同步完成：无 park/scope 排水参与。
+    let request_id = crate::http_server::server_route::gen_request_id();
+    if !crate::av_service::middleware_chain_is_empty() {
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 501,
+            headers: cors_json_headers(&request_id),
+            body: ApiBody::Text(
+                br#"{"error":"middleware chain is not supported on the AV text service engine (PLAN-983 boundary)"}"#
+                    .to_vec(),
+            ),
+        });
+        return;
+    }
+    if api_req.raw_upload_body.is_some() {
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 501,
+            headers: cors_json_headers(&request_id),
+            body: ApiBody::Text(
+                br#"{"error":"upload routes are not supported on the AV text service engine (PLAN-983 boundary)"}"#
+                    .to_vec(),
+            ),
+        });
+        return;
+    }
+    if crate::http_server::server_route::match_route(routes, &api_req.method, &api_req.path)
+        .is_none()
+    {
+        // 与 legacy 预处理 404 逐字同形（cors + 请求 id + 空体）。
+        let mut headers = crate::http_server::cors_header_pairs();
+        headers.push(("X-Request-Id".to_string(), request_id));
+        let _ = reply_tx.send(ApiReply::Full {
+            status: 404,
+            headers,
+            body: ApiBody::Text(Vec::new()),
+        });
+        return;
+    }
+    let reply = av.dispatch(&api_req);
+    eprintln!(
+        "[HTTP] {} {} [{}] → av-text-service (entry {}, engine dispatch)",
+        api_req.method,
+        api_req.path,
+        request_id,
+        av.entry()
     );
     let _ = reply_tx.send(reply);
 }
