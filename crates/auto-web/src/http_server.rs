@@ -3118,6 +3118,13 @@ pub async fn serve_av_text(
     .await
 }
 
+/// PLAN-983 C0：嵌入方（如 `auto service --server av`）把自己的关停通道挂到
+/// 控制面——`POST /__auto/shutdown`（仅 loopback）与嵌入方的信号处理因此驱动
+/// 同一条通道。须在 serve future 开始前调用。
+pub fn bind_control_plane_shutdown(tx: tokio::sync::watch::Sender<bool>) {
+    register_service_shutdown_tx(tx);
+}
+
 async fn serve_with_engine(
     engine: ServiceEngine,
     addr: &str,

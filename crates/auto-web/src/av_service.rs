@@ -23,6 +23,27 @@ use crate::vm::host_capabilities::http_service::messages::{
 };
 use std::path::{Path, PathBuf};
 
+/// PLAN-983 C0 CLI 切片：AV 服务收据——宿主/嵌入方在 serve 前克隆句柄，
+/// 服务结束后核对 `av_dispatches` / `legacy_dispatches`（后者是结构常量 0：
+/// 文件通道臂不持有 `Rc<AutoVM>`，没有 legacy 派发路径）。
+#[derive(Debug, Default)]
+pub struct AvServiceReceipt {
+    av_dispatches: std::sync::atomic::AtomicU64,
+    legacy_dispatches: std::sync::atomic::AtomicU64,
+}
+
+impl AvServiceReceipt {
+    /// 交到 AV 执行器的请求数（含执行失败；路由 miss 在派发前拒绝不计）。
+    pub fn av_dispatches(&self) -> u64 {
+        self.av_dispatches.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// legacy 派发数：文件通道臂无 legacy 路径，恒为 0。
+    pub fn legacy_dispatches(&self) -> u64 {
+        self.legacy_dispatches.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// AV 服务执行器（owner 线程驻留；!Send）。
 pub struct AvServiceEngine {
     program: ace_av::console_host::ConsoleProgram,
@@ -31,6 +52,7 @@ pub struct AvServiceEngine {
     grants: Vec<String>,
     scratch: PathBuf,
     routes: Vec<HttpRoute>,
+    receipt: std::sync::Arc<AvServiceReceipt>,
 }
 
 /// 进程全局中间件链是否为空（AV 臂具名边界检查；表在 legacy
@@ -93,12 +115,18 @@ impl AvServiceEngine {
             grants,
             scratch,
             routes,
+            receipt: std::sync::Arc::new(AvServiceReceipt::default()),
         })
     }
 
     /// 服务自身的路由声明（宿主侧 404/405 与 legacy 预处理同形）。
     pub fn routes(&self) -> &[HttpRoute] {
         &self.routes
+    }
+
+    /// 共享收据：需在引擎被 serve 消费前克隆（服务结束核对派发计数）。
+    pub fn receipt(&self) -> std::sync::Arc<AvServiceReceipt> {
+        std::sync::Arc::clone(&self.receipt)
     }
 
     /// 单请求执行预算（B 切片冻结值：handler 为纯计算+文件 IO；实测
@@ -111,6 +139,9 @@ impl AvServiceEngine {
 
     /// 派发一个已路由匹配的请求：stage → run → 读回。
     pub(crate) fn dispatch(&mut self, request: &ApiRequest) -> ApiReply {
+        self.receipt
+            .av_dispatches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if let Err(message) = self.stage_request(request) {
             return self.failure_reply(500, &message);
         }
