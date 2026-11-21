@@ -1156,8 +1156,12 @@ fn main() int { return 0 }
     fn av_routes_consume_multiline_attributes_and_checked_signatures() {
         let original = "#[api(method = \"POST\", path = \"/api/workspace/open\")]\nfn api_workspace_open(path str)";
         let changed = "#[api(\n    path = \"/api/workspace/open\",\n    method = \"POST\",\n)] pub fn api_workspace_open (path str)";
-        let source = SOURCE.replace(original, changed);
+        let mut source = SOURCE.replace(original, changed);
         assert_ne!(source, SOURCE, "exercise a distinct source shape");
+        source.push_str(
+            "\n#[rs]\n#[api(method = \"POST\", path = \"/api/unavailable\")]\n\
+             fn unavailable(path str) int { return 9 }\n",
+        );
         assert_workspace_open(&source);
     }
 
@@ -1239,12 +1243,10 @@ fn main() int { return 0 }
                     "{response2}"
                 );
                 // (3) 记账：两次都派发到 AV 文本路由；legacy 恒 0。
-                assert!(
-                    receipt.av_dispatches() >= 2,
-                    "both requests dispatched to AV: {}",
-                    receipt.av_dispatches()
-                );
+                assert_eq!(receipt.av_dispatches(), 2);
+                assert_eq!(receipt.combined_entry_dispatches(), 2);
                 assert_eq!(receipt.legacy_dispatches(), 0);
+                assert!(!scratch.path().join("av-service/p983-req.txt").exists());
                 eprintln!(
                     "✓ workspace/open receipt: body->borrowed str, dir check by grants, 200/404, av={} legacy=0",
                     receipt.av_dispatches()
