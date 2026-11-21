@@ -1015,7 +1015,7 @@ mod c0_workspace_p983 {
 // ---------------------------------------------------------------------------
 // PLAN-982（组合入口，2026-11-18 用户裁定）：`POST /api/workspace/open` 接到
 // **文本路由**——`#[api]` 的 fn 形参恰为单个借用 `str` 时，请求体作为运行时
-// 文本实参交给 `execute_entry_text_platform`（授权前置 + 平台台账 + arena 归零，
+// 文本实参交给 `execute_program_text_platform`（授权前置 + 平台台账 + arena 归零，
 // 982 通用入口）。handler 在**同一次调用**里做目录检查（`path_attrs_w16`，
 // 1041 纪律：UTF-16LE 暂存在 Auto 源内）并把响应写响应文件（协议不变）。
 // 真实 TCP；同一驻留产物服务两个请求（存在目录 ⇒ 200；不存在 ⇒ 404）。
@@ -1149,10 +1149,23 @@ fn main() int { return 0 }
 
     #[test]
     fn workspace_open_receives_the_body_as_a_borrowed_str_and_answers() {
+        assert_workspace_open(SOURCE);
+    }
+
+    #[test]
+    fn av_routes_consume_multiline_attributes_and_checked_signatures() {
+        let original = "#[api(method = \"POST\", path = \"/api/workspace/open\")]\nfn api_workspace_open(path str)";
+        let changed = "#[api(\n    path = \"/api/workspace/open\",\n    method = \"POST\",\n)] pub fn api_workspace_open (path str)";
+        let source = SOURCE.replace(original, changed);
+        assert_ne!(source, SOURCE, "exercise a distinct source shape");
+        assert_workspace_open(&source);
+    }
+
+    fn assert_workspace_open(source: &str) {
         use std::future::Future;
         let scratch = tempfile::tempdir().unwrap();
         let engine = auto_web::av_service::AvServiceEngine::new_with_grants(
-            SOURCE,
+            source,
             scratch.path(),
             vec![
                 "platform.file".to_string(),
@@ -1161,7 +1174,7 @@ fn main() int { return 0 }
             ],
         )
         .expect("the two-route source compiles (one file channel, one text route)");
-        // 路由表两条；文本路由按 fn 形参识别（机械文本扫描，无第二解析器）。
+        // 文本路由读取受检的借用 str 签名。
         assert_eq!(engine.routes().len(), 2, "{:?}", engine.routes());
         let receipt = engine.receipt();
 
