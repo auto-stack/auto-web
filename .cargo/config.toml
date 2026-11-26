@@ -1,0 +1,8 @@
+# 2026-11-26 链接内存治理（fix-linkmem）：本仓此前没有 .cargo/config.toml，
+# 因此一直走 MSVC link.exe（debug=2 时单次链接峰值 8~11GB）。改用 sysroot
+# 自带的 rust-lld（MSVC 兼容 lld-link 模式），并限制并发链接数。
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
+[build]
+jobs = 12

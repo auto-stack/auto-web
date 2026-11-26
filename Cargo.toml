@@ -6,3 +6,12 @@ resolver = "2"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
+
+# 2026-11-26 链接内存治理（fix-linkmem）：dev/test 只保留行号表（panic 回溯
+# 仍有文件:行）；非 workspace 成员（第三方与跨仓 path 依赖）不保留调试信息。
+# 需要完整变量调试时临时覆盖 CARGO_PROFILE_DEV_DEBUG=2（仅对成员生效）。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
