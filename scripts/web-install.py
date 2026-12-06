@@ -162,7 +162,7 @@ def stage_source(output):
     workspace += '\n\n[workspace.package]\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n'
     (sdk / 'Cargo.toml').write_text(workspace, encoding='utf-8', newline='\n')
     OWNER.clean_tree(ROOT / '.config', sdk / '.config')
-    for relative in OWNER.ROOT_INPUT_DIRS:
+    for relative in OWNER.ROOT_INPUT_DIRS + ['stdlib/ace', 'experimental/ace/grammars']:
         OWNER.clean_tree(lang / relative, sdk / relative)
     for relative in OWNER.ROOT_INPUTS:
         destination = sdk / relative
