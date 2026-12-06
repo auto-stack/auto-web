@@ -61,15 +61,14 @@ def validate_packages(packages):
         name = package['name']
         # PLAN-906: auto-web-contract 单源迁语言仓——receipt owner 随源树翻转。
         owner = 'auto-web' if name == 'auto-web' else 'auto-lang'
-        if name in ('ace-semantics-contract', 'autodown-test-parser'):
-            # Non-crates whitelist entries (fix-989-sdk-staging): same-shape
-            # mirrored standalone workspaces from the language producer.
-            allowed = ('experimental/ace/crates/semantics-contract'
-                       if name == 'ace-semantics-contract'
-                       else 'vendor/autodown-test-parser')
+        if package['installed_path'].startswith('experimental/ace/') or name == 'autodown-test-parser':
+            allowed = ('vendor/autodown-test-parser'
+                       if name == 'autodown-test-parser'
+                       else package['source_path'])
             if (package['source_repo'] != 'auto-lang'
                     or package['source_path'] != allowed
-                    or package['installed_path'] != package['source_path']):
+                    or package['installed_path'] != package['source_path']
+                    or '..' in Path(allowed).parts):
                 raise ValueError('invalid standalone package owner/path: ' + name)
             continue
         if (package['source_repo'] != owner or package['source_path'] != 'crates/' + name
@@ -123,17 +122,16 @@ def stage_source(output):
             # non-optional dependency of auto-lang-core at a non-crates
             # layout; mirror it same-shape into the sdk (standalone
             # workspace — not a projected member). fix-989-sdk-staging.
-            if relative.as_posix() in ('experimental/ace/crates/semantics-contract',
-                                        'vendor/autodown-test-parser'):
-                # Non-crates standalone workspaces: PLAN-944 semantics-contract
-                # (non-optional dep of auto-lang-core) and the PLAN-901 vendored
-                # parser (via auto-test-case). Not projected members; the
-                # parser is already staged wholesale below, semantics-contract
-                # mirrors here same-shape. fix-989-sdk-staging.
-                if relative.as_posix() == 'experimental/ace/crates/semantics-contract':
+            if relative.as_posix().startswith('experimental/ace/') or relative.as_posix() == 'vendor/autodown-test-parser':
+                # Non-crates standalone workspaces: experimental/ace/* and the
+                # vendored parser (via auto-test-case). Not projected members;
+                # the parser is already staged wholesale below, and
+                # experimental/ace/* mirrors here same-shape.
+                if relative.as_posix().startswith('experimental/ace/'):
                     destination = sdk / relative
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    OWNER.clean_tree(source, destination)
+                    if not destination.exists():
+                        destination.parent.mkdir(parents=True, exist_ok=True)
+                        OWNER.clean_tree(source, destination)
                 packages.append({'name': package['name'], 'source_repo': owner,
                                  'source_path': relative.as_posix(), 'installed_path': relative.as_posix()})
                 continue
