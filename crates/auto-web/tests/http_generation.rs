@@ -23,8 +23,13 @@ fn request(port: u16, method: &str, path: &str) -> String {
     socket.read_to_string(&mut response).unwrap();
     response
 }
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn cold_generated_rust_executes_and_missing_web_preserves_workspace() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _engine = EngineEnv(std::env::var_os("AUTO_WEB_A2R_ENGINE"));
+    std::env::remove_var("AUTO_WEB_A2R_ENGINE");
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("web-generation-890");
     std::fs::create_dir_all(project.join("src/back")).unwrap();
@@ -161,6 +166,7 @@ fn ace_lane_generated_rust_executes_and_out_of_subset_preserves_workspace() {
         std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
         std::fs::copy(&source, &destination).unwrap();
     }
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _engine = EngineEnv(std::env::var_os("AUTO_WEB_A2R_ENGINE"));
     std::env::set_var("AUTO_WEB_A2R_ENGINE", "ace");
     auto_web::generate_api(&project, "rust").unwrap();
@@ -299,6 +305,7 @@ fn ace_lane_param_endpoints_execute_over_real_tcp() {
     for rel in ["pac.at", "src/back/api.at"] {
         std::fs::copy(fixture.join(rel), project.join(rel)).unwrap();
     }
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _engine = EngineEnv(std::env::var_os("AUTO_WEB_A2R_ENGINE"));
     std::env::set_var("AUTO_WEB_A2R_ENGINE", "ace");
     auto_web::generate_api(&project, "rust").unwrap();

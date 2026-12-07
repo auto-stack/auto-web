@@ -70,9 +70,40 @@ pub struct AceA2rEmit {
     pub functions: Vec<AceA2rFn>,
 }
 
-/// 显式引擎选择（默认 legacy 旧道不变；`ace` = 本 lane）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebA2rEngine {
+    /// 显式 `AUTO_WEB_A2R_ENGINE=ace`（严格子集门）。
+    ExplicitAce,
+    /// 默认未设/空（支持 A-slice 走 ACE，域外转既有生成）。
+    DefaultAuto,
+}
+
+/// 校验 `AUTO_WEB_A2R_ENGINE`（显式 `legacy`/`vm` 与未知值具名拒绝）。
+pub fn validate_engine() -> Result<WebA2rEngine, String> {
+    match std::env::var("AUTO_WEB_A2R_ENGINE") {
+        Ok(v) => {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                Ok(WebA2rEngine::DefaultAuto)
+            } else {
+                match trimmed {
+                    "ace" | "a2r" => Ok(WebA2rEngine::ExplicitAce),
+                    "legacy" | "vm" => Err(format!(
+                        "ace.web/legacy-retired: AUTO_WEB_A2R_ENGINE={trimmed} is retired on Windows; use `ace`"
+                    )),
+                    other => Err(format!(
+                        "ace.web/unknown-engine: unknown AUTO_WEB_A2R_ENGINE `{other}` (expected `ace`)"
+                    )),
+                }
+            }
+        }
+        Err(_) => Ok(WebA2rEngine::DefaultAuto),
+    }
+}
+
+/// 显式引擎选择（默认/未设或 `ace`）。
 pub fn engine_is_ace() -> bool {
-    std::env::var("AUTO_WEB_A2R_ENGINE").as_deref() == Ok("ace")
+    matches!(validate_engine(), Ok(WebA2rEngine::ExplicitAce))
 }
 
 /// 剥离 `#[api(...)]` 属性行 + 顶层 `pub fn` 前缀 + 追加占位 main。
@@ -324,5 +355,38 @@ mod lane_tests {
         let err = emit_api_module("#[derive(Debug)]\nfn value() int { 890 }\n")
             .expect_err("non-api attribute must be rejected");
         assert!(err.contains("non-#[api] attribute"), "{err}");
+    }
+
+    #[test]
+    fn validate_engine_refuses_legacy_and_unknown_values() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("AUTO_WEB_A2R_ENGINE");
+
+        std::env::remove_var("AUTO_WEB_A2R_ENGINE");
+        assert_eq!(validate_engine(), Ok(WebA2rEngine::DefaultAuto));
+
+        std::env::set_var("AUTO_WEB_A2R_ENGINE", "ace");
+        assert_eq!(validate_engine(), Ok(WebA2rEngine::ExplicitAce));
+
+        std::env::set_var("AUTO_WEB_A2R_ENGINE", "legacy");
+        assert!(validate_engine()
+            .unwrap_err()
+            .contains("ace.web/legacy-retired"));
+
+        std::env::set_var("AUTO_WEB_A2R_ENGINE", "vm");
+        assert!(validate_engine()
+            .unwrap_err()
+            .contains("ace.web/legacy-retired"));
+
+        std::env::set_var("AUTO_WEB_A2R_ENGINE", "bogus");
+        assert!(validate_engine()
+            .unwrap_err()
+            .contains("ace.web/unknown-engine"));
+
+        match prev {
+            Some(v) => std::env::set_var("AUTO_WEB_A2R_ENGINE", v),
+            None => std::env::remove_var("AUTO_WEB_A2R_ENGINE"),
+        }
     }
 }

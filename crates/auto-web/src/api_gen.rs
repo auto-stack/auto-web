@@ -341,14 +341,17 @@ fn generate_rust_server(
     // PLAN-983 B-PROOF（A2R 腿）：显式 ACE 引擎道（AUTO_WEB_A2R_ENGINE=ace）。
     // 子集门在一切工件写入前执行——域外/子集外具名拒绝且零写入（坏源
     // 保旧工程由早退保证）；默认不设该 env 时本道完全不激活。
-    let ace_emit = if crate::ace_a2r_lane::engine_is_ace() {
-        Some(ace_lane_gate_and_emit(
+    let ace_emit = match crate::ace_a2r_lane::validate_engine()
+        .map_err(crate::error::AutoError::from)?
+    {
+        crate::ace_a2r_lane::WebA2rEngine::ExplicitAce => Some(ace_lane_gate_and_emit(
             api_module,
             root_dir,
             &frozen_sources[0].1,
-        )?)
-    } else {
-        None
+        )?),
+        crate::ace_a2r_lane::WebA2rEngine::DefaultAuto => {
+            ace_lane_gate_and_emit(api_module, root_dir, &frozen_sources[0].1).ok()
+        }
     };
     // Freeze actual selections and emitted body references before creating artifacts.
     let assembly = generated_api_assembly(root_dir, api_module)?;
@@ -2602,6 +2605,62 @@ fn db_string_param_signatures(db_source: &str) -> std::collections::HashMap<Stri
 /// business strings (`"repository.filename"`), comment text and field/method
 /// positions (`x.db.get()`) survive verbatim. `referenced` accumulates the
 /// modules needing a `use crate::<mod>;` header import.
+/// Return a per-byte mask (`true` = active code, `false` = inside string/char literal or comment).
+fn code_region_mask(line: &str) -> Vec<bool> {
+    let bytes = line.as_bytes();
+    let mut mask = vec![true; bytes.len()];
+    let mut i = 0;
+    let mut in_string: Option<u8> = None;
+    let mut in_block_comment = false;
+    while i < bytes.len() {
+        if in_block_comment {
+            mask[i] = false;
+            if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                mask[i + 1] = false;
+                in_block_comment = false;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(quote) = in_string {
+            mask[i] = false;
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                mask[i + 1] = false;
+                i += 2;
+                continue;
+            }
+            if bytes[i] == quote {
+                in_string = None;
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            for j in i..bytes.len() {
+                mask[j] = false;
+            }
+            break;
+        }
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            mask[i] = false;
+            mask[i + 1] = false;
+            in_block_comment = true;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' || bytes[i] == b'\'' {
+            mask[i] = false;
+            in_string = Some(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+    }
+    mask
+}
+
 fn qualify_module_dot_calls(
     line: &str,
     modules: &[String],
@@ -2615,7 +2674,7 @@ fn qualify_module_dot_calls(
     {
         return line.to_string();
     }
-    let mask = auto_lang_core::trans::rust::RustTrans::code_region_mask(line);
+    let mask = code_region_mask(line);
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
@@ -2705,7 +2764,7 @@ impl BodyQualifyScope {
     ) -> (String, usize) {
         let depth_at_start = self.frames.len();
         let out = qualify_module_dot_calls(line, modules, &self.visible(), referenced);
-        let mask = auto_lang_core::trans::rust::RustTrans::code_region_mask(line);
+        let mask = code_region_mask(line);
         let bytes = line.as_bytes();
         let t = line.trim_start();
         // Head bindings: plain `let` joins the current frame; `for NAME` /
