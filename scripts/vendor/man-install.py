@@ -207,12 +207,48 @@ def project_missing_optional(manifest: Path, installed: set[str]) -> list[str]:
     return edits
 
 
+def prune_missing_dev_path_deps(manifest: Path) -> list[str]:
+    """Remove [dev-dependencies] path entries whose target crate was not staged into the SDK."""
+    import re
+    doc = tomllib.load(manifest.open("rb"))
+    missing = set()
+    for name, spec in doc.get("dev-dependencies", {}).items():
+        if isinstance(spec, dict) and "path" in spec and not (manifest.parent / spec["path"]).is_dir():
+            missing.add(name)
+    for target_spec in doc.get("target", {}).values():
+        if isinstance(target_spec, dict):
+            for name, spec in target_spec.get("dev-dependencies", {}).items():
+                if isinstance(spec, dict) and "path" in spec and not (manifest.parent / spec["path"]).is_dir():
+                    missing.add(name)
+    if not missing:
+        return []
+    lines = manifest.read_text(encoding="utf-8").splitlines(keepends=True)
+    out = []
+    in_dev = False
+    edits = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and not stripped.startswith("[["):
+            in_dev = stripped == "[dev-dependencies]" or (
+                stripped.startswith("[target.") and stripped.endswith(".dev-dependencies]")
+            )
+        if in_dev and any(re.match(rf"^\s*{re.escape(name)}\s*=", line) for name in missing):
+            edits.append(f"{manifest.parent.name}:dev:{stripped.split('=', 1)[0].strip()}")
+            continue
+        out.append(line)
+    manifest.write_text("".join(out), encoding="utf-8", newline="\n")
+    return edits
+
+
 def stage_sources(stage: Path, profile: str) -> dict:
     sdk = stage / "sdk"
     sdk.mkdir(parents=True)
     package_dirs = metadata_package_dirs(profile)
     packages = []
-    installed = {source.name for source in package_dirs}
+    installed = {source.name for source in package_dirs} | {
+        tomllib.load((source / "Cargo.toml").open("rb"))["package"]["name"]
+        for source in package_dirs if (source / "Cargo.toml").is_file()
+    }
     projection_edits = []
     for source in sorted(package_dirs, key=lambda p: p.as_posix()):
         repo, root = repo_for(source)
@@ -271,6 +307,7 @@ def stage_sources(stage: Path, profile: str) -> dict:
             shared_targets.append(relative.as_posix())
     for manifest in sdk.glob("crates/*/Cargo.toml"):
         projection_edits.extend(project_missing_optional(manifest, installed))
+        projection_edits.extend(prune_missing_dev_path_deps(manifest))
 
     for rel in ROOT_INPUT_DIRS:
         clean_tree(LANG / rel, sdk / rel)

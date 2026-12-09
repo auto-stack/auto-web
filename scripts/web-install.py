@@ -136,6 +136,9 @@ def stage_source(output):
         OWNER.project_missing_optional(destination / 'Cargo.toml', names)
         packages.append({'name': package['name'], 'source_repo': owner,
                          'source_path': relative.as_posix(), 'installed_path': relative.as_posix()})
+    for manifest in sdk.glob('crates/*/Cargo.toml'):
+        OWNER.project_missing_optional(manifest, names)
+        OWNER.prune_missing_dev_path_deps(manifest)
     workspace = (lang / 'Cargo.toml').read_text()
     # Non-crates standalone workspaces (semantics-contract, vendored parser)
     # are path dependencies, never projected members — exclude them like the
