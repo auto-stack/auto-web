@@ -14,11 +14,8 @@ fn run() -> auto_lang_core::AutoResult<()> {
     } else {
         None
     };
-    auto_web::install_http_service_host_if_absent();
-    auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(launch, || {
-        auto_lang_core::run_file(&args[1])
-    })?;
-    Ok(())
+    let _ = launch;
+    Err("ace.web/vm-retired: legacy AutoVM web runner retired by PLAN-1317; use ACE AV service (`auto service --server av`)".into())
 }
 fn main() {
     if let Err(error) = run() {

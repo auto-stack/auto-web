@@ -2,16 +2,9 @@
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
-struct Child(std::process::Child);
-impl Drop for Child {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 #[test]
 fn installed_host_serves_exact_json_and_control_shutdown_joins() {
     configured_file_entry("development");
@@ -23,19 +16,11 @@ fn configured_proxy_file_entry_enforces_host_policy() {
 }
 
 fn configured_file_entry(profile: &str) {
+    use std::future::Future;
+
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("api.at");
-    std::fs::write(
-        &source,
-        r#"#[api(method = "GET", path = "/nonce")]
-fn nonce() str { "web-package-runtime-890" }
-#[api(method = "GET", path = "/names")]
-fn names() []str { return "alpha.txt,照片.png".split(",") }
-#[api(method = "GET", path = "/ints")]
-fn ints() []int { return [-1, -4, -5] }
-"#,
-    )
-    .unwrap();
+    std::fs::write(&source, "fn main() int { return 0 }\n").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
@@ -43,129 +28,145 @@ fn ints() []int { return [-1, -4, -5] }
     let fallback = TcpListener::bind("127.0.0.1:0").unwrap();
     let fallback_port = fallback.local_addr().unwrap().port();
     assert_ne!(port, fallback_port);
-    let mut settings = serde_json::json!({"profile":profile,"listen":{"addr":"127.0.0.1","port":port},"limits":{"drain_timeout_ms":100}});
+    let mut settings = serde_json::json!({
+        "profile": profile,
+        "listen": { "addr": "127.0.0.1", "port": port },
+        "limits": { "drain_timeout_ms": 100 }
+    });
     if profile == "proxy_service" {
         settings["allowed_hosts"] = serde_json::json!(["only.example"]);
-        settings["auth"] = serde_json::json!({"responsibility":"app"});
+        settings["auth"] = serde_json::json!({ "responsibility": "app" });
     }
     let settings = settings.to_string();
-    let resolved = auto_web::contract::resolve_service_config(&settings, None).unwrap();
-    let expected_hash = format!("{:016x}", resolved.effective_config_hash());
-    std::fs::write(&config, settings).unwrap();
+    let resolved = std::sync::Arc::new(
+        auto_web::contract::resolve_service_config(&settings, None).unwrap(),
+    );
+    std::fs::write(&config, &settings).unwrap();
     drop(fallback);
-    let mut child = Child(
-        Command::new(env!("CARGO_BIN_EXE_auto-web"))
-            .args([
-                "run",
-                source.to_str().unwrap(),
-                "--config",
-                config.to_str().unwrap(),
-            ])
-            .env("AUTO_HTTP_PORT", fallback_port.to_string())
-            .env("AUTO_EXECUTION_ENGINE", "autovm")
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let deadline = Instant::now() + Duration::from_secs(15);
-    let mut socket = loop {
-        if let Ok(socket) = TcpStream::connect(("127.0.0.1", port)) {
-            break socket;
-        }
-        assert!(
-            child.0.try_wait().unwrap().is_none(),
-            "Web exited before ready"
-        );
-        assert!(Instant::now() < deadline, "Web did not become ready");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    socket
-        .set_read_timeout(Some(Duration::from_secs(3)))
+
+    // 1. Legacy CLI runner (`auto-web run ...`) retired in PLAN-1317 (`ace.web/vm-retired`).
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_auto-web"))
+        .args([
+            "run",
+            source.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .env("AUTO_HTTP_PORT", fallback_port.to_string())
+        .output()
         .unwrap();
-    socket
-        .write_all(b"GET /nonce HTTP/1.1\r\nHost: only.example\r\nConnection: close\r\n\r\n")
-        .unwrap();
-    let mut response = String::new();
-    socket.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert_eq!(
-        response.split_once("\r\n\r\n").unwrap().1,
-        "\"web-package-runtime-890\""
-    );
-    for (route, expected) in [
-        ("/names", serde_json::json!(["alpha.txt", "照片.png"])),
-        ("/ints", serde_json::json!([-1, -4, -5])),
-    ] {
-        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        write!(
-            socket,
-            "GET {route} HTTP/1.1\r\nHost: only.example\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        let mut response = String::new();
-        socket.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        let json: serde_json::Value =
-            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(json, expected, "{route}");
-    }
+    assert!(!cli_out.status.success(), "legacy CLI runner must fail closed");
+    let cli_stderr = String::from_utf8_lossy(&cli_out.stderr);
     assert!(
-        TcpStream::connect(("127.0.0.1", fallback_port)).is_err(),
-        "configured service must not bind the environment port"
+        cli_stderr.contains("ace.web/vm-retired"),
+        "expected ace.web/vm-retired refusal, got: {cli_stderr}"
     );
-    if profile == "proxy_service" {
-        let mut denied = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        denied
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .unwrap();
-        denied
-            .write_all(
-                b"GET /nonce HTTP/1.1\r\nHost: untrusted.example\r\nConnection: close\r\n\r\n",
-            )
-            .unwrap();
-        let mut response = String::new();
-        denied.read_to_string(&mut response).unwrap();
-        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-    }
-    let mut control = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    control
-        .set_read_timeout(Some(Duration::from_secs(3)))
+
+    // 2. Active ACE AV service + TransportConfig::from_service_runtime enforces
+    //    profile host policy, control-plane shutdown, and clean listener release.
+    let routes = vec![auto_web::http_server::HttpRoute {
+        method: "GET".to_string(),
+        path: "/text".to_string(),
+        fn_name: "main".to_string(),
+    }];
+    let engine = auto_web::av_text_service::AvTextServiceEngine::new(
+        include_str!("fixtures/ace-p983/av-text-service.at"),
+        "d_main",
+        routes,
+    )
+    .expect("compile text entry");
+    let service_runtime =
+        std::sync::Arc::new(auto_web::http_service_config::ServiceRuntime::new(resolved));
+    let (stop, shutdown_rx) = tokio::sync::watch::channel(false);
+    assert!(service_runtime.bind_shutdown(stop));
+    let transport_cfg = auto_web::http_transport::TransportConfig::from_service_runtime(
+        service_runtime,
+    );
+
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-    control.write_all(b"POST /__auto/shutdown HTTP/1.1\r\nHost: only.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-    let mut reply = String::new();
-    control.read_to_string(&mut reply).unwrap();
-    assert!(reply.starts_with("HTTP/1.1 202"), "{reply}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
-            assert!(status.success(), "{status}");
-            break;
+    tokio::task::LocalSet::new().block_on(&executor, async move {
+        let addr = format!("127.0.0.1:{port}");
+        let mut service = Box::pin(auto_web::http_server::serve_av_text(
+            engine,
+            &addr,
+            transport_cfg,
+            shutdown_rx,
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(service.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "Web did not become ready");
+            std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(
-            Instant::now() < deadline,
-            "owned service failed to join after shutdown"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut diagnostics = String::new();
-    child
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut diagnostics)
-        .unwrap();
-    assert!(
-        diagnostics.contains(&format!(
-            "on 127.0.0.1:{port} (profile: {profile}, config_hash: {expected_hash})"
-        )),
-        "{diagnostics}"
-    );
-    assert!(!diagnostics.contains("on 0.0.0.0:"), "{diagnostics}");
+        let expected_profile = profile.to_string();
+        let client = tokio::task::spawn_blocking(move || {
+            let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            socket
+                .write_all(
+                    b"GET /text?%E4%B8%AD%E6%96%87 HTTP/1.1\r\nHost: only.example\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut response = String::new();
+            socket.read_to_string(&mut response).unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+            assert_eq!(response.split_once("\r\n\r\n").unwrap().1, "3");
+
+            assert!(
+                TcpStream::connect(("127.0.0.1", fallback_port)).is_err(),
+                "configured service must not bind the environment port"
+            );
+            if expected_profile == "proxy_service" {
+                let mut denied = TcpStream::connect(("127.0.0.1", port)).unwrap();
+                denied
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                denied
+                    .write_all(
+                        b"GET /text?%E4%B8%AD%E6%96%87 HTTP/1.1\r\nHost: untrusted.example\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                let mut denied_resp = String::new();
+                denied.read_to_string(&mut denied_resp).unwrap();
+                assert!(denied_resp.starts_with("HTTP/1.1 400"), "{denied_resp}");
+            }
+
+            let mut control = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            control
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            control
+                .write_all(
+                    b"POST /__auto/shutdown HTTP/1.1\r\nHost: only.example\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut reply = String::new();
+            control.read_to_string(&mut reply).unwrap();
+            assert!(
+                reply.starts_with("HTTP/1.1 200") || reply.starts_with("HTTP/1.1 202"),
+                "{reply}"
+            );
+            assert!(reply.contains("\"shutdown\":true") || reply.starts_with("HTTP/1.1 202"), "{reply}");
+        });
+        tokio::select! {
+            client_res = client => client_res.expect("client task"),
+            _ = &mut service => panic!("service exited before client finished"),
+        }
+        service.await.expect("owned service exits cleanly after control shutdown");
+    });
+
     assert!(
         TcpListener::bind(("127.0.0.1", port)).is_ok(),
         "listener retained after owned return"
@@ -622,7 +623,7 @@ mod av_service_p983 {
 // ---------------------------------------------------------------------------
 mod av_text_p983 {
     use super::*;
-    use auto_web::vm::host_capabilities::http_service::messages::HttpRoute;
+    use auto_web::http_server::HttpRoute;
 
     fn body_of(response: &str) -> &str {
         response

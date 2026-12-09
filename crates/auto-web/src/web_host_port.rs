@@ -43,21 +43,8 @@ impl WebRouteDecl {
 pub enum WebListenKind {
     /// 同步 server-handle 运行时（`http_server_handle`）。
     ServerHandle,
-    /// legacy stdnet 监听器（`server_legacy`）。
+    /// legacy stdnet 监听器。
     LegacyStdnet,
-}
-
-impl From<crate::vm::host_capabilities::http_service::BlockingListenerKind> for WebListenKind {
-    fn from(kind: crate::vm::host_capabilities::http_service::BlockingListenerKind) -> Self {
-        match kind {
-            crate::vm::host_capabilities::http_service::BlockingListenerKind::ServerHandle => {
-                WebListenKind::ServerHandle
-            }
-            crate::vm::host_capabilities::http_service::BlockingListenerKind::LegacyStdnet => {
-                WebListenKind::LegacyStdnet
-            }
-        }
-    }
 }
 
 /// 保留控制面前缀：业务路由占用它是端口级装配诊断。
@@ -139,41 +126,29 @@ impl WebListenRequest {
     }
 }
 
-/// 端口后面的执行引擎。legacy 臂持有借用 VM 与程序元数据；
-/// B/AVSERVICE 批次在此枚举增加 ACE 适配器臂，公共面不变。
+#[cfg_attr(not(test), allow(dead_code))]
 enum HostEngine {
-    #[allow(dead_code)] // PORT 冻结面：metadata 由 legacy 臂持有；AVSERVICE 前仅监听道读取
-    Legacy {
-        vm: std::rc::Rc<crate::vm::engine::AutoVM>,
-        metadata: Arc<crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata>,
-    },
+    RetiredLegacy,
 }
 
 /// 一个已激活、受检的中立 Web 服务 owner。
-///
-/// 构造目前仅由本 crate 的 legacy 语言适配器完成（`pub(crate)`）；
-/// `serve_owned`/`listen_blocking` 按值/按借用消费本类型，编译期即
-/// 保证一次驱动；运行期再核一次（消费后拒绝）。
 pub struct WebHostedService {
     routes: Vec<WebRouteDecl>,
     engine: Option<HostEngine>,
 }
 
 impl WebHostedService {
-    /// 从 legacy 语言部件构造（crate 内适配器专用）。
-    pub(crate) fn from_legacy_parts(
-        vm: std::rc::Rc<crate::vm::engine::AutoVM>,
-        metadata: Arc<crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata>,
-    ) -> Self {
-        let routes = metadata
-            .routes
-            .iter()
-            .map(|r| WebRouteDecl::new(&r.method, &r.path, &r.fn_name))
-            .collect();
+    #[cfg(test)]
+    pub(crate) fn from_routes(routes: Vec<WebRouteDecl>) -> Self {
         Self {
             routes,
-            engine: Some(HostEngine::Legacy { vm, metadata }),
+            engine: Some(HostEngine::RetiredLegacy),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn consume_engine(&mut self) -> Option<()> {
+        self.engine.take().map(|_| ())
     }
 
     /// 业务路由声明（中立视图）。
@@ -211,54 +186,7 @@ impl WebHostedService {
         if self.engine.is_none() {
             return Err(WebPortError::OwnerAlreadyConsumed.into());
         }
-        let stop = request.stop.as_deref();
-        match request.kind {
-            WebListenKind::ServerHandle => {
-                crate::http_server::server_blocking::serve_server_handle(
-                    self,
-                    &request.address,
-                    stop,
-                )
-            }
-            WebListenKind::LegacyStdnet => {
-                let Some((vm, metadata)) = self.legacy_parts() else {
-                    return Err(WebPortError::OwnerAlreadyConsumed.into());
-                };
-                crate::http_server::server_legacy::serve_legacy_stdnet(
-                    &vm,
-                    &request.address,
-                    metadata,
-                    stop,
-                )
-                .map_err(|e| AutoError::Msg(format!("{e:?}")))
-            }
-        }
-    }
-
-    /// Legacy 臂的借用视图（crate 内适配器专用；Rc/Arc 克隆）。
-    pub(crate) fn legacy_parts(
-        &self,
-    ) -> Option<(
-        std::rc::Rc<crate::vm::engine::AutoVM>,
-        Arc<crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata>,
-    )> {
-        match self.engine.as_ref() {
-            Some(HostEngine::Legacy { vm, metadata }) => Some((vm.clone(), metadata.clone())),
-            None => None,
-        }
-    }
-
-    /// 按值消费 owner（异步显式装配道；`serve_owned` 入口使用）。
-    pub(crate) fn into_legacy_parts(
-        &mut self,
-    ) -> Option<(
-        std::rc::Rc<crate::vm::engine::AutoVM>,
-        Arc<crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata>,
-    )> {
-        match self.engine.take() {
-            Some(HostEngine::Legacy { vm, metadata }) => Some((vm, metadata)),
-            None => None,
-        }
+        Err("ace.web/vm-retired: legacy AutoVM HTTP server retired by PLAN-1317".into())
     }
 
     /// owner 是否仍可驱动（未被消费）。
@@ -271,30 +199,19 @@ impl WebHostedService {
 mod port_tests {
     use super::*;
 
-    fn legacy_service(routes: &[(&str, &str, &str)]) -> WebHostedService {
-        use crate::vm::host_capabilities::http_service::messages::HttpProgramMetadata;
-        let vm = std::rc::Rc::new(crate::vm::engine::AutoVM::new_without_host_snapshot(
-            crate::vm::virt_memory::VirtualFlash::new(0),
-            8192,
-        ));
-        let mut metadata = HttpProgramMetadata::default();
-        metadata.routes = routes
-            .iter()
-            .map(
-                |(m, p, f)| crate::vm::host_capabilities::http_service::messages::HttpRoute {
-                    method: m.to_string(),
-                    path: p.to_string(),
-                    fn_name: f.to_string(),
-                },
-            )
-            .collect();
-        WebHostedService::from_legacy_parts(vm, Arc::new(metadata))
+    fn test_service(routes: &[(&str, &str, &str)]) -> WebHostedService {
+        WebHostedService::from_routes(
+            routes
+                .iter()
+                .map(|(m, p, f)| WebRouteDecl::new(m, p, f))
+                .collect(),
+        )
     }
 
     #[test]
     fn port_rejects_business_routes_on_the_control_plane() {
         let service =
-            legacy_service(&[("GET", "/value", "value"), ("POST", "/__auto/evil", "evil")]);
+            test_service(&[("GET", "/value", "value"), ("POST", "/__auto/evil", "evil")]);
         let err = service
             .check_listen(&WebListenRequest::new(
                 "127.0.0.1:0",
@@ -310,7 +227,7 @@ mod port_tests {
 
     #[test]
     fn port_rejects_empty_address_and_clean_routes_pass() {
-        let service = legacy_service(&[("GET", "/value", "value")]);
+        let service = test_service(&[("GET", "/value", "value")]);
         assert_eq!(
             service
                 .check_listen(&WebListenRequest::new("  ", WebListenKind::ServerHandle))
@@ -327,9 +244,9 @@ mod port_tests {
 
     #[test]
     fn port_owner_is_single_consumption() {
-        let mut service = legacy_service(&[("GET", "/value", "value")]);
+        let mut service = test_service(&[("GET", "/value", "value")]);
         assert!(service.is_live());
-        assert!(service.into_legacy_parts().is_some());
+        assert!(service.consume_engine().is_some());
         assert!(!service.is_live());
         // 消费后再驱动：命名拒绝（不再触达任何引擎面）。
         let err = service
@@ -339,12 +256,12 @@ mod port_tests {
             ))
             .unwrap_err();
         assert!(err.to_string().contains("web.port/owner-consumed"));
-        assert!(service.into_legacy_parts().is_none());
+        assert!(service.consume_engine().is_none());
     }
 
     #[test]
     fn neutral_route_view_matches_declarations() {
-        let service = legacy_service(&[
+        let service = test_service(&[
             ("GET", "/value", "value"),
             ("POST", "/counter/add", "counter_add"),
         ]);

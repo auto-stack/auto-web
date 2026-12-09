@@ -109,7 +109,7 @@ impl TransportConfig {
     }
 
     /// 服务配置驱动（T-04）：预算 + 策略面单源装配（env 不参与）。
-    pub(crate) fn from_service_runtime(
+    pub fn from_service_runtime(
         rt: std::sync::Arc<crate::http_service_config::ServiceRuntime>,
     ) -> Self {
         let mut cfg = Self::from_service_config(&rt.config);

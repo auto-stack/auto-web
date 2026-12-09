@@ -23,22 +23,12 @@ pub mod http_service_config;
 pub mod http_service_observability;
 pub mod http_transport;
 pub mod http_upload_service;
-pub mod vm {
-    pub use auto_lang_core::vm::*;
-    pub mod ffi {
-        pub use crate::{http_server, http_transport};
-        pub use auto_lang_core::vm::ffi::*;
-    }
-}
-pub use auto_lang_core::vm::ffi::{
-    async_http, axum_adapter, http_return_resource, http_server_file, http_stream, http_transfer,
-    http_upload, stdlib,
-};
+pub use auto_lang_core::host_runtime::http_service_messages;
 pub use http_service_config::ServiceRuntime;
 pub fn service_launch(
     config: std::sync::Arc<contract::HttpServiceConfig>,
-) -> vm::host_capabilities::http_service::HttpServiceLaunch {
-    vm::host_capabilities::http_service::HttpServiceLaunch::new(config)
+) -> auto_lang_core::host_runtime::http_service_launch::HttpServiceLaunch {
+    auto_lang_core::host_runtime::http_service_launch::HttpServiceLaunch::new(config)
 }
 
 mod host;
@@ -108,19 +98,3 @@ pub(crate) fn test_examples_ui_root() -> std::path::PathBuf {
     );
     legacy
 }
-
-#[cfg(all(test, feature = "test-http-e2e"))]
-fn run(code: &str) -> auto_lang_core::AutoResult<String> {
-    install_http_service_host_if_absent();
-    auto_lang_core::run(code)
-}
-#[cfg(all(test, feature = "test-http-e2e"))]
-fn run_with_capture_and_path(
-    code: &str,
-    path: &str,
-) -> auto_lang_core::AutoResult<(String, String)> {
-    install_http_service_host_if_absent();
-    auto_lang_core::run_with_capture_and_path(code, path)
-}
-#[cfg(test)]
-use auto_lang_core::block_on_autovm_local;

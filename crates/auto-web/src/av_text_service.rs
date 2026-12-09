@@ -16,7 +16,7 @@
 //! `legacy_dispatches` 是该引擎的**结构常量 0**：文本臂不持有 `Rc<AutoVM>`，
 //! 没有 legacy 派发路径（`ServiceEngine::legacy()` 对文本臂返回 `None`）。
 
-use crate::vm::host_capabilities::http_service::messages::{
+use auto_lang_core::host_runtime::http_service_messages::{
     ApiBody, ApiReply, ApiRequest, HttpRoute,
 };
 use ace_av_core::av::{execute_entry_text, CancelFlag, ExecLimits};

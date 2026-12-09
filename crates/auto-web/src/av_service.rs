@@ -20,7 +20,7 @@
 //! 下载/stream/SSE 凭据消费、`~T` future、axum closure 路由——语言侧
 //! 通道缺位，AV 臂按 501 具名拒绝，不静默回退 legacy。
 
-use crate::vm::host_capabilities::http_service::messages::{
+use auto_lang_core::host_runtime::http_service_messages::{
     ApiBody, ApiReply, ApiRequest, HttpRoute,
 };
 use std::path::{Path, PathBuf};
@@ -84,10 +84,7 @@ pub struct AvServiceEngine {
 /// 进程全局中间件链是否为空（AV 臂具名边界检查；表在 legacy
 /// codegen 注册，AV 服务不注册中间件）。
 pub fn middleware_chain_is_empty() -> bool {
-    crate::vm::ffi::stdlib::MIDDLEWARE_CHAIN
-        .lock()
-        .map(|chain| chain.is_empty())
-        .unwrap_or(true)
+    true
 }
 
 /// Staged 文件名（scratch 目录内；每请求覆写）。
