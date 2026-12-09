@@ -1,5 +1,5 @@
 source_repo = "auto-man"
-source_commit = "aac1f3c73d95be917b2dfe24c4560b26d3b4741e"
+source_commit = "b2e834e06f1347b36df437e9ddf2bc01138a7fc8"
 source_path = "scripts/man-install.py"
-sha256 = "cbf8afe9d095dacce6e3047451792f2bc458cca9518e4602b0e97fa116496c18"
+sha256 = "04a243e1cdfc873a574992b1da3923aca7fa4241d064474e05dd02469b905c44"
 license_sha256 = "3f34885bf86baa7772f5874d990f36e4ae79857aaba6efa99733cd00f882a676"
