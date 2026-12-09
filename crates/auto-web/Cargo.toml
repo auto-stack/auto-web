@@ -36,16 +36,16 @@ sha2="0.10"
 
 # PLAN-983 B-PROOF（A2R 腿）：ACE 前门 + 语义视图 + a2x-rust 发射——生成
 # 道只用发射侧（解释器 ace-av 保持 dev-only）。显式引擎选择，无静默回退。
-ace-core = { path = "../../../auto-lang/experimental/ace/crates/core" }
-ace-a2x-core = { path = "../../../auto-lang/experimental/ace/crates/a2x-core" }
-ace-a2x-rust = { path = "../../../auto-lang/experimental/ace/crates/a2x-rust" }
+ace-core = { path = "../../../auto-lang/crates/core" }
+ace-a2x-core = { path = "../../../auto-lang/crates/a2x-core" }
+ace-a2x-rust = { path = "../../../auto-lang/crates/a2x-rust" }
 # PLAN-983（2026-11-18 文本入口切片）：受检 lowering 共享 seam——编译一次
 # （Text profile → lower_checked_owned → MIR/ABC 准入），请求只执行。
-ace-lowering = { path = "../../../auto-lang/experimental/ace/crates/lowering" }
+ace-lowering = { path = "../../../auto-lang/crates/lowering" }
 # PLAN-983 B-AVSERVICE：AV 真服务执行器（文件通道形态；console 前门 +
 # run_platform，net974/A 腿同款纪律，生产执行臂）。
-ace-av = { path = "../../../auto-lang/experimental/ace/crates/av" }
-ace-av-core = { path = "../../../auto-lang/experimental/ace/crates/av-core" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }
 
 [features]
 # PLAN-901：语言仓 test-http-e2e feature 拍平退役——Core HTTP helper 转
@@ -60,5 +60,5 @@ tempfile="3"
 blake3="1.5"
 # PLAN-983 B-PROOF（AV 腿）：真 AV 服务 runner（net974 同款入口，测试侧；
 # 生产路径不走解释器——AVSERVICE 批次再议执行宿主形态）。
-ace-av = { path = "../../../auto-lang/experimental/ace/crates/av" }
-ace-av-core = { path = "../../../auto-lang/experimental/ace/crates/av-core" }
+ace-av = { path = "../../../auto-lang/crates/av" }
+ace-av-core = { path = "../../../auto-lang/crates/av-core" }

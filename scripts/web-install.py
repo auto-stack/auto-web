@@ -61,7 +61,7 @@ def validate_packages(packages):
         name = package['name']
         # PLAN-906: auto-web-contract 单源迁语言仓——receipt owner 随源树翻转。
         owner = 'auto-web' if name == 'auto-web' else 'auto-lang'
-        if package['installed_path'].startswith('experimental/ace/') or name == 'autodown-test-parser':
+        if (name.startswith('ace-') and package['installed_path'].startswith('crates/')) or name == 'autodown-test-parser':
             allowed = ('vendor/autodown-test-parser'
                        if name == 'autodown-test-parser'
                        else package['source_path'])
@@ -118,20 +118,13 @@ def stage_source(output):
             raise ValueError('foreign local source: ' + str(source))
         relative = source.relative_to(ROOT if owner == 'auto-web' else lang)
         if relative.parts != ('crates', package['name']):
-            # PLAN-944 (2026-11-06) added ace-semantics-contract as a
-            # non-optional dependency of auto-lang-core at a non-crates
-            # layout; mirror it same-shape into the sdk (standalone
-            # workspace — not a projected member). fix-989-sdk-staging.
-            if relative.as_posix().startswith('experimental/ace/') or relative.as_posix() == 'vendor/autodown-test-parser':
-                # Non-crates standalone workspaces: experimental/ace/* and the
-                # vendored parser (via auto-test-case). Not projected members;
-                # the parser is already staged wholesale below, and
-                # experimental/ace/* mirrors here same-shape.
-                if relative.as_posix().startswith('experimental/ace/'):
+            if (package['name'].startswith('ace-') and len(relative.parts) == 2 and relative.parts[0] == 'crates') or relative.as_posix() == 'vendor/autodown-test-parser':
+                if package['name'].startswith('ace-'):
                     destination = sdk / relative
                     if not destination.exists():
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         OWNER.clean_tree(source, destination)
+                        OWNER.rewrite_manifest(destination / 'Cargo.toml')
                 packages.append({'name': package['name'], 'source_repo': owner,
                                  'source_path': relative.as_posix(), 'installed_path': relative.as_posix()})
                 continue
@@ -162,7 +155,7 @@ def stage_source(output):
     workspace += '\n\n[workspace.package]\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n'
     (sdk / 'Cargo.toml').write_text(workspace, encoding='utf-8', newline='\n')
     OWNER.clean_tree(ROOT / '.config', sdk / '.config')
-    for relative in OWNER.ROOT_INPUT_DIRS + ['stdlib/ace', 'experimental/ace/grammars']:
+    for relative in OWNER.ROOT_INPUT_DIRS + ['stdlib/ace', 'grammars']:
         OWNER.clean_tree(lang / relative, sdk / relative)
     for relative in OWNER.ROOT_INPUTS:
         destination = sdk / relative

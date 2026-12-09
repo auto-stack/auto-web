@@ -280,7 +280,8 @@ def stage_sources(stage: Path, profile: str) -> dict:
         shutil.copy2(LANG / rel, target)
     clean_tree(LANG / "vendor/autodown-test-parser", sdk / "vendor/autodown-test-parser")
     if profile == "ace-candidate":
-        clean_tree(LANG / "experimental/ace", sdk / "experimental/ace")
+        clean_tree(LANG / "aac", sdk / "aac")
+        clean_tree(LANG / "grammars", sdk / "grammars")
         for patch_name in ("iced_widget", "iced_wgpu"):
             src_patch = UI / "crates/patches" / patch_name
             dst_patch = sdk / "crates/patches" / patch_name
@@ -350,7 +351,7 @@ def stage_sources(stage: Path, profile: str) -> dict:
     if profile in ("full", "ace-candidate"):
         root_inputs.append("sdk/packages/themes")
     if profile == "ace-candidate":
-        root_inputs.append("sdk/experimental/ace")
+        root_inputs.extend(["sdk/aac", "sdk/grammars"])
     return {"sdk_layout": "combined-crates", "packages": packages,
             "projection_edits": projection_edits, "shared_targets": shared_targets,
             "root_inputs": root_inputs}
@@ -428,8 +429,8 @@ def verify(root: Path, expected_profile: str | None = None, *, ignore_backup_mar
         if set(doc['sources']) != owners:
             raise RuntimeError(f'full source identity differs from actual owners {owners}')
         if profile == "ace-candidate":
-            if "sdk/experimental/ace/Cargo.toml" not in actual:
-                raise RuntimeError("ace-candidate required input missing: sdk/experimental/ace/Cargo.toml")
+            if "sdk/crates/core/Cargo.toml" not in actual:
+                raise RuntimeError("ace-candidate required input missing: sdk/crates/core/Cargo.toml")
             cand = doc.get("ace_candidate")
             if not isinstance(cand, dict):
                 raise RuntimeError("ace-candidate manifest missing ace_candidate identity block")
