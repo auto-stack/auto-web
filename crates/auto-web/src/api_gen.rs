@@ -1661,7 +1661,7 @@ fn try_transpile_body_with_proofs(
     String,
 > {
     use auto_lang_core::ast::Type;
-    use auto_lang_core::trans::rust::RustTrans;
+    use auto_generation_core::rust_backend::RustTrans;
     use auto_val::AutoStr;
 
     let mut trans = RustTrans::new(AutoStr::from("api_handler"));
