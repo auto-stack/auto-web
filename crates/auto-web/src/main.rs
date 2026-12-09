@@ -15,7 +15,7 @@ fn run() -> auto_lang_core::AutoResult<()> {
         None
     };
     auto_web::install_http_service_host_if_absent();
-    auto_lang_core::vm::host_capabilities::http_service::with_http_service_launch(launch, || {
+    auto_lang_core::host_runtime::http_service_launch::with_http_service_launch(launch, || {
         auto_lang_core::run_file(&args[1])
     })?;
     Ok(())

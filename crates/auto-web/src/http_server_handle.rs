@@ -276,7 +276,7 @@ pub(crate) fn write_media_response(
 #[cfg(test)]
 mod image_pipeline_vm_http_tests {
     use super::*;
-    use auto_lang_core::vm::ffi::stdlib::media_response_for_vm_request;
+    use auto_lang_core::host_runtime::http_shims::media_response_for_vm_request;
     use auto_media_core::image_pipeline::{
         MediaAssetKey, MediaAssetState, MediaMetadata, RenditionSpec,
     };

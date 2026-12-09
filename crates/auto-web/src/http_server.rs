@@ -5073,4 +5073,4 @@ pub mod server_blocking;
 pub mod server_legacy;
 
 #[cfg(test)]
-use auto_lang_core::vm::host_capabilities::request_context::current_request_cancelled;
+use auto_lang_core::host_runtime::request_context::current_request_cancelled;
