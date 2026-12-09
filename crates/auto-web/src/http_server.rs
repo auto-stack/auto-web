@@ -8,7 +8,7 @@
 //! only owned `Send` data crosses the bridge — no `usize` pointer
 //! laundering, no `spawn_blocking` VM calls. This module is the VM server
 //! only: the generated Rust track (auto-man api_gen) builds its own Axum
-//! service, and `shim_http_server_listen`/`back_proxy` are separate server
+//! service, and `shim_http_server_listen` is a separate server
 //! paths (see docs/specs/stdlib/design/backend-assembly.md).
 
 use crate::vm::host_capabilities::http_service::VmHttpBridge;
@@ -2555,7 +2555,7 @@ fn page(p int) int {
         }
 
         /// PLAN-669 AC-04: a missing body field is a 400 naming the param
-        /// (back_proxy parity — silently wrong args are the defect itself).
+        /// (silently wrong args are the defect itself).
         #[test]
         fn http_e2e_api_missing_param_400() {
             let port = start_server(
@@ -2586,8 +2586,8 @@ fn create_note(title str, body str) Note {
         }
 
         /// PLAN-669 AC-07: single str param + unparseable body → the raw
-        /// body string passes through (back_proxy tolerance; the positional
-        /// convention's one correct case, preserved).
+        /// body string passes through (the positional convention's one
+        /// correct case, preserved).
         #[test]
         fn http_e2e_api_raw_body_single_param() {
             let port = start_server(
@@ -4325,7 +4325,7 @@ pub(crate) fn encode_ws_text_frame(text: &str) -> Vec<u8> {
 // build_handler_args, shim_http_server_listen, serve_blocking_stdnet,
 // run_http_server_blocking). Per declared param, in declaration order,
 // binding precedence is: path segment (by name) → body JSON field → query
-// param (back_proxy Plan 658 parity). Missing params → HTTP 400 naming the
+// param (Plan 658 parity). Missing params → HTTP 400 naming the
 // param; a lone trailing unbound param whose name follows the meta-param
 // convention (META_PARAM_NAMES) receives the cookies/auth metadata JSON
 // (Plan 317 Phase 11 opt-in — async site passes Some). Sites whose fn

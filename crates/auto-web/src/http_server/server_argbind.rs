@@ -184,9 +184,7 @@ impl ApiTyKind {
 /// Mirrors json_to_vm_value's marshalling exactly (int → encode_i32(i64 as
 /// i32), float → push_f64, bool → encode_bool) so body- and string-sourced
 /// params land in identical VM slots; strings go through the Plan 510 G1-1
-/// push_str_arg throat. PLAN-675 T-02: back_proxy session dispatch consumes
-/// this too (crate-internal) so gallery proxy path params coerce per `#[api]`
-/// signature — the standalone-server semantics, one implementation.
+/// push_str_arg throat (historical Plan 675 T-02 argument-binding contract).
 /// PLAN-734 T-03：body JSON 值按声明类型校验（AC-02）。
 /// str/bool/int/float 形态精确匹配；optional 接受 null；数组/record 走
 /// 结构存在性（深度展开由 marshal 承担）。未知声明类型不在此拒绝
