@@ -55,7 +55,7 @@ def fingerprint(files):
 
 def validate_packages(packages):
     names = [p['name'] for p in packages]
-    if len(names) != len(set(names)) or not {'auto-web', 'auto-web-contract', 'auto-lang-core', 'auto-generation-core', 'a2r-std', 'auto-media-core'}.issubset(names):
+    if len(names) != len(set(names)) or not {'auto-web', 'auto-web-contract', 'auto-host-runtime', 'auto-generation-core', 'a2r-std', 'auto-media-core'}.issubset(names):
         raise ValueError('missing/duplicate Web source package')
     for package in packages:
         name = package['name']

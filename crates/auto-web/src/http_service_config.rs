@@ -5,7 +5,7 @@
 //! stay here until the Web runtime migration. Public paths re-export the same
 //! types rather than maintaining duplicate DTOs.
 
-pub use auto_lang_core::http_service_config::*;
+pub use auto_host_runtime::http_service_config::*;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

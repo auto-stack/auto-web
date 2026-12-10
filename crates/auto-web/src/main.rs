@@ -1,5 +1,5 @@
 //! Explicit local Web host composition.
-fn run() -> auto_lang_core::AutoResult<()> {
+fn run() -> auto_diagnostics::error::AutoResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !(args.len() == 2 || args.len() == 4 && args[2] == "--config") || args[0] != "run" {
         return Err("usage: auto-web run <source.at> [--config <service.json>]".into());

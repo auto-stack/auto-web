@@ -1,13 +1,14 @@
 //! HTTP domain runtime; explicitly composed with the language SDK.
 pub use auto_web_contract as contract;
 extern crate self as auto_web;
-pub use auto_lang_core::{error, AutoResult};
+pub use auto_diagnostics::error;
+pub use auto_diagnostics::error::AutoResult;
 pub mod api {
     pub use crate::api_targets::{AxumGenerator, Target, TypeScriptGenerator};
-    pub use auto_lang_core::api::*;
+    pub use auto_api_contract::*;
     pub mod targets {
         pub use crate::api_targets::{AxumGenerator, Target, TypeScriptGenerator};
-        pub use auto_lang_core::api::targets::*;
+        pub use auto_api_contract::targets::*;
     }
 }
 pub mod api_gen;
@@ -23,12 +24,12 @@ pub mod http_service_config;
 pub mod http_service_observability;
 pub mod http_transport;
 pub mod http_upload_service;
-pub use auto_lang_core::host_runtime::http_service_messages;
+pub use auto_host_runtime::host_runtime::http_service_messages;
 pub use http_service_config::ServiceRuntime;
 pub fn service_launch(
     config: std::sync::Arc<contract::HttpServiceConfig>,
-) -> auto_lang_core::host_runtime::http_service_launch::HttpServiceLaunch {
-    auto_lang_core::host_runtime::http_service_launch::HttpServiceLaunch::new(config)
+) -> auto_host_runtime::host_runtime::http_service_launch::HttpServiceLaunch {
+    auto_host_runtime::host_runtime::http_service_launch::HttpServiceLaunch::new(config)
 }
 
 mod host;
@@ -61,12 +62,12 @@ pub mod av_text_service;
 pub(crate) fn test_language_root() -> std::path::PathBuf {
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let combined = manifest.join("../..");
-    let root = if combined.join("crates/auto-lang-core/Cargo.toml").is_file() {
+    let root = if combined.join("crates/auto-host-runtime/Cargo.toml").is_file() {
         combined
     } else {
         manifest.join("../../../auto-lang")
     };
-    assert!(root.join("crates/auto-lang-core/Cargo.toml").is_file());
+    assert!(root.join("crates/auto-host-runtime/Cargo.toml").is_file());
     root
 }
 

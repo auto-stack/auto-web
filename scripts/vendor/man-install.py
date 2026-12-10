@@ -176,6 +176,7 @@ def rewrite_manifest(path: Path) -> None:
     text = text.replace("../../../auto-lang/crates/", "../")
     text = text.replace("../../../auto-ui/crates/", "../")
     text = text.replace("../../../auto-web/crates/", "../")
+    text = text.replace("../../../auto-down/", "../../auto-down/")
     text = text.replace("../../../auto-lang/experimental/", "../../experimental/")
     path.write_text(text, encoding="utf-8", newline="\n")
 
@@ -344,8 +345,11 @@ def stage_sources(stage: Path, profile: str) -> dict:
     members_end = workspace.index("]\ndefault-members", members_start) + 1
     # Vendored snapshot crates are standalone workspace roots reached by path
     # dependency: never members, always excluded (as the language root does).
-    vendored = sorted({p["installed_path"] for p in packages
-                       if p["installed_path"].startswith(("vendor/", "experimental/"))})
+    vendored_set = {p["installed_path"] for p in packages
+                    if p["installed_path"].startswith(("vendor/", "experimental/"))}
+    if profile in ("full", "ace-candidate"):
+        vendored_set.add("auto-down")
+    vendored = sorted(vendored_set)
     vendor_list = ", ".join(f'"{path}"' for path in vendored)
     member_list = ", ".join(f'"{path}"' for path in sorted({p["installed_path"] for p in packages if p["source_repo"] != "auto-down" and not p["installed_path"].startswith(("vendor/", "experimental/"))}))
     workspace = workspace[:members_start] + f"members = [{member_list}]" + workspace[members_end:]
@@ -365,10 +369,11 @@ def stage_sources(stage: Path, profile: str) -> dict:
             workspace = workspace.replace(f'exclude = ["crates/auto-core", {vendor_list}]\n', f'exclude = [{vendor_list}]\n', 1)
         workspace = workspace.split("[patch.crates-io]", 1)[0].rstrip() + "\n"
     workspace += '\n[workspace.package]\nversion = "0.1.0"\nedition = "2021"\nlicense = "MIT"\n'
+    if profile in ("full", "ace-candidate"):
+        clean_tree(DOWN, sdk / "auto-down")
     (sdk / "Cargo.toml").write_text(workspace, encoding="utf-8", newline="\n")
     run(["cargo", "generate-lockfile"], sdk)
     if profile in ("full", "ace-candidate"):
-        clean_tree(DOWN, sdk / "auto-down")
         for rel in ("packages/blueprints", "packages/widgets"):
             clean_tree(LANG / rel, sdk / rel)
         # PLAN-036：官方主题包随 Full SDK 发行（唯一编辑源 = auto-ui/packages/

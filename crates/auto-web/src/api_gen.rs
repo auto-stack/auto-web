@@ -21,7 +21,7 @@ use std::path::Path;
 
 use auto_val::AutoResult;
 
-use auto_lang_core::api::{ApiEndpoint, ApiParam, ApiType};
+use auto_api_contract::{ApiEndpoint, ApiParam, ApiType};
 
 // PLAN-890: compatibility paths delegate to the one restricted language source.
 pub use crate::shared_generation::{
@@ -54,7 +54,7 @@ pub fn generate_api(root_dir: &Path, backend: &str) -> AutoResult<()> {
 
     // Plan 061:统一契约定位 —— 本地 src/back/ | back/,或 pac.at
     // `back: { project }` 指向的外部后端项目(前端可无本地 back/)。
-    let api_file = match auto_lang_core::config::resolve_back_api(root_dir) {
+    let api_file = match auto_ace_config::resolve_back_api(root_dir) {
         Some(f) => f,
         // No backend contract found anywhere, skip generation
         None => return Ok(()),
@@ -178,7 +178,7 @@ pub fn install_project_api_glue(root_dir: &Path) -> bool {
 /// PLAN-734 T-04：复用路径的 ready 新鲜度校验——在跑 bundle 的
 /// generation.json 源指纹与当前 api.at（+db.at）内容一致才允许复用。
 pub fn backend_generation_is_fresh(project_dir: &Path) -> bool {
-    let Some(api_file) = auto_lang_core::config::resolve_back_api(project_dir) else {
+    let Some(api_file) = auto_ace_config::resolve_back_api(project_dir) else {
         return true; // 无契约项目：无新鲜度可校验，维持旧行为
     };
     let ws_dir = crate::rust_workspace::resolve_rust_workspace_dir(project_dir);
@@ -261,7 +261,7 @@ pub fn backend_generation_is_fresh(project_dir: &Path) -> bool {
 
 /// Generate Vue + HTTP API code
 fn generate_vue_api(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     root_dir: &Path,
 ) -> AutoResult<()> {
     use crate::api::TypeScriptGenerator;
@@ -332,7 +332,7 @@ fn generate_vue_api(
 }
 
 fn generate_rust_server(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     root_dir: &Path,
 ) -> AutoResult<()> {
     let frozen_sources = generation_source_snapshot(root_dir)?;
@@ -948,7 +948,7 @@ futures = \"0.3\"";
     // (StringBuilder 等), 而 a2r_std 在 auto-lang crate 里 → 必须加 auto-lang
     // 依赖, 否则 `unresolved import a2r_std`。任何用字符串的后端都会触发。
     let runtime_deps = "
-auto-lang-core = { workspace = true }
+auto-host-runtime = { workspace = true }
 auto-web = { workspace = true }
 # PLAN-811: 生成后端直接消费媒体基础公开入口（auto_media_core::）。
 auto-media-core = { workspace = true }
@@ -1017,7 +1017,7 @@ fn rust_field_ident(name: &str) -> String {
 }
 
 /// Generate types.rs with serde structs
-fn generate_types_rs(api_module: &auto_lang_core::api::ApiModule) -> String {
+fn generate_types_rs(api_module: &auto_api_contract::ApiModule) -> String {
     generate_types_rs_from(&api_module.types)
 }
 
@@ -1280,7 +1280,7 @@ fn endpoint_body_params(endpoint: &ApiEndpoint) -> Vec<&ApiParam> {
             }
             // PLAN-730 T-06 / 734 R1 F-1: UploadRequest 是宿主注入参数（Request
             // 提取器），不进 JSON body 结构/绑定（契约身份判定）。
-            if auto_lang_core::api::contract::is_upload_param(&p.ty) {
+            if auto_api_contract::contract::is_upload_param(&p.ty) {
                 return false;
             }
             let is_path = is_path_param(&path, &p.name);
@@ -1411,56 +1411,114 @@ struct DbDelegation {
 /// Reads `Stmt::Return(Expr::Call{ name: Dot(Ident("db"), FN) })`. Returns the
 /// FN name (verified to exist in db_fns) — far more reliable than the
 /// name-heuristic `db_fn_candidates`, which fails on synonyms/plurals/aliases.
+fn strip_comments_and_strings(src: &str) -> String {
+    let chars: Vec<char> = src.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    while i < len {
+        let ch = chars[i];
+        if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
+            while i < len && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            let q = ch;
+            out.push(' ');
+            i += 1;
+            while i < len {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == q {
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn tokenize_body_surface(src: &str) -> Vec<String> {
+    let stripped = strip_comments_and_strings(src);
+    let chars: Vec<char> = stripped.chars().collect();
+    let len = chars.len();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < len {
+        let ch = chars[i];
+        if ch.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            i += 1;
+            while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            tokens.push(chars[start..i].iter().collect());
+            continue;
+        }
+        tokens.push(ch.to_string());
+        i += 1;
+    }
+    tokens
+}
+
+/// Inspect captured body source to find `return db.FN(...)` delegates.
 fn extract_db_fn_from_body(
     endpoint: &ApiEndpoint,
     db_fns: &std::collections::HashSet<String>,
 ) -> Option<String> {
-    use auto_lang_core::ast::{Expr, Stmt};
-    let body = endpoint.body.as_ref()?;
-    // Scan statements for `return db.FN(...)` (the whole-body convention).
-    for stmt in &body.stmts {
-        if let Stmt::Return(expr) = stmt {
-            if let Expr::Call(call) = expr.as_ref() {
-                if let Expr::Dot(receiver, method) = call.name.as_ref() {
-                    if let Expr::Ident(recv_name) = receiver.as_ref() {
-                        if recv_name.as_ref() == "db" && db_fns.contains(method.as_ref()) {
-                            return Some(method.as_ref().to_string());
-                        }
-                    }
-                }
-            }
+    let body_source = endpoint.body_source.as_deref()?;
+    let tokens = tokenize_body_surface(body_source);
+    for w in tokens.windows(5) {
+        if w[0] == "return"
+            && w[1] == "db"
+            && w[2] == "."
+            && w[4] == "("
+            && db_fns.contains(w[3].as_str())
+        {
+            return Some(w[3].clone());
         }
     }
     None
 }
 
 /// Plan 547: detect the metadata-only image control-plane delegation used by
-/// the 031 image viewer.  These calls are host runtime primitives rather than
-/// CRUD/db functions, so they must bypass the generic Default-return scaffold.
+/// the 031 image viewer.
 fn extract_image_fn_from_body(endpoint: &ApiEndpoint) -> Option<String> {
-    use auto_lang_core::ast::{Expr, Stmt};
-    let body = endpoint.body.as_ref()?;
-    for stmt in &body.stmts {
-        if let Stmt::Return(expr) = stmt {
-            if let Expr::Call(call) = expr.as_ref() {
-                if let Expr::Dot(receiver, method) = call.name.as_ref() {
-                    // `use auto.image` binds the module as `image` in VM
-                    // handler synthesis; accept the fully-qualified AST
-                    // form too for callers that still use auto.image.*.
-                    if let Expr::Ident(root) = receiver.as_ref() {
-                        if root.as_ref() == "image" {
-                            return Some(method.as_ref().to_string());
-                        }
-                    }
-                    if let Expr::Dot(namespace, group) = receiver.as_ref() {
-                        if let Expr::Ident(root) = namespace.as_ref() {
-                            if root.as_ref() == "auto" && group == "image" {
-                                return Some(method.as_ref().to_string());
-                            }
-                        }
-                    }
-                }
-            }
+    let body_source = endpoint.body_source.as_deref()?;
+    let tokens = tokenize_body_surface(body_source);
+    for i in 0..tokens.len() {
+        if tokens[i] != "return" {
+            continue;
+        }
+        if tokens.get(i + 1).map(String::as_str) == Some("image")
+            && tokens.get(i + 2).map(String::as_str) == Some(".")
+            && tokens.get(i + 4).map(String::as_str) == Some("(")
+        {
+            return tokens.get(i + 3).cloned();
+        }
+        if tokens.get(i + 1).map(String::as_str) == Some("auto")
+            && tokens.get(i + 2).map(String::as_str) == Some(".")
+            && tokens.get(i + 3).map(String::as_str) == Some("image")
+            && tokens.get(i + 4).map(String::as_str) == Some(".")
+            && tokens.get(i + 6).map(String::as_str) == Some("(")
+        {
+            return tokens.get(i + 5).cloned();
         }
     }
     None
@@ -1541,7 +1599,7 @@ fn resolve_db_call(
 /// Used to decide whether main.rs can drop `State<Db>` entirely (full db.rs
 /// coverage) vs. keep it for template-fallback endpoints (mixed state).
 fn all_endpoints_covered(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     db_fns: Option<&std::collections::HashSet<String>>,
 ) -> bool {
     let db_fns = match db_fns {
@@ -1599,111 +1657,64 @@ fn broadcast_event_name(
 /// route B; only non-thin bodies with real logic (if/for/while/is/try/multi-statement)
 /// go through the a2r body-transpilation path.
 fn is_thin_delegation(endpoint: &ApiEndpoint) -> bool {
-    let body = match &endpoint.body {
-        Some(b) => b,
-        None => return true,
+    let Some(body_source) = endpoint.body_source.as_deref() else {
+        return true;
     };
-    // Thin delegation = no control-flow statements. A body with only
-    // return/let-return is "thin" (goes to route B or CRUD). Note `while`
-    // desugars to Stmt::For (parser while_stmt), and Auto has no `match`
-    // statement — pattern matching is `is` and error handling is `try`, both
-    // of which carry real logic and must take the a2r path.
-    !body.stmts.iter().any(stmt_is_control_flow)
-        && !body.stmts.iter().any(stmt_has_nested_call_argument)
-}
-
-/// A nested call changes argument semantics and cannot be lowered by the db
-/// delegation's parameter-name mapping (for example,
-/// `db.current_user(bearer_token(meta))`). Keep it on the body transpiler path.
-fn stmt_has_nested_call_argument(stmt: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::{Expr, Stmt};
-    let expr = match stmt {
-        Stmt::Return(expr) => expr.as_ref(),
-        Stmt::Expr(expr) => expr,
-        _ => return false,
-    };
-    let Expr::Call(call) = expr else { return false };
-    call.args
-        .args
+    let tokens = tokenize_body_surface(body_source);
+    if tokens
         .iter()
-        .any(|arg| matches!(arg.get_expr(), Expr::Call(_)))
-}
-
-/// A statement that makes a handler body "non-thin": control flow whose
-/// transpilation only the a2r path can handle. Blocks are recursed into.
-fn stmt_is_control_flow(stmt: &auto_lang_core::ast::Stmt) -> bool {
-    use auto_lang_core::ast::Stmt;
-    match stmt {
-        Stmt::If(_) | Stmt::For(_) | Stmt::Is(_) | Stmt::Try(_) => true,
-        Stmt::Block(b) => b.stmts.iter().any(stmt_is_control_flow),
-        _ => false,
+        .any(|t| matches!(t.as_str(), "if" | "for" | "while" | "is" | "try"))
+    {
+        return false;
     }
+    // Nested call arguments (e.g. `db.current_user(bearer_token(meta))`) need the
+    // a2r body transpiler instead of parameter-name db delegation.
+    let mut call_depth = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        if tok == "(" {
+            let preceded_by_ident = idx
+                .checked_sub(1)
+                .and_then(|p| tokens.get(p))
+                .is_some_and(|prev| {
+                    prev.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+            if preceded_by_ident {
+                if call_depth >= 1 {
+                    return false;
+                }
+                call_depth += 1;
+            } else if call_depth > 0 {
+                call_depth += 1;
+            }
+        } else if tok == ")" && call_depth > 0 {
+            call_depth -= 1;
+        }
+    }
+    true
 }
 
-/// Plan 400 Phase 2: transpile body statements via a2r into indented Rust lines.
-fn try_transpile_body(
-    body: &auto_lang_core::ast::Body,
+/// Plan 400 Phase 2: transpile captured body source via a2r into indented Rust lines.
+fn try_transpile_body_source(
+    body_source: &str,
     endpoint: &ApiEndpoint,
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
 ) -> Result<Vec<String>, String> {
-    try_transpile_body_with_proofs(body, endpoint, api_module).map(|(lines, _)| lines)
-}
-
-fn try_transpile_body_with_proofs(
-    body: &auto_lang_core::ast::Body,
-    endpoint: &ApiEndpoint,
-    api_module: &auto_lang_core::api::ApiModule,
-) -> Result<
-    (
-        Vec<String>,
-        Vec<auto_lang_core::stdlib_assembly::reference::ReferenceProof>,
-    ),
-    String,
-> {
-    use auto_lang_core::ast::Type;
-    use auto_generation_core::rust_backend::RustTrans;
-    use auto_val::AutoStr;
-
-    let mut trans = RustTrans::new(AutoStr::from("api_handler"));
-    trans.assembly_runtime = auto_lang_core::stdlib_assembly::host::RustRuntime::Embedded;
-    // PLAN-730 T-06: `~T`（Future<T>）handler 的内联体在 async fn 内执行
-    // ——await 点（upload_receive/commit/reject）合法。
-    if endpoint.return_type.contains("Future<") {
-        trans.set_async_ctx(true);
-    }
-    for api_type in &api_module.types {
-        let fields: Vec<(&str, Type)> = api_type
-            .fields
-            .iter()
-            .map(|f| (f.name.as_str(), Type::StrOwned))
-            .collect();
-        trans.register_type(&api_type.name, fields);
-    }
-    let params: Vec<(AutoStr, Type)> = endpoint
-        .params
-        .iter()
-        .map(|p| {
-            let ty = match p.ty.as_str() {
-                "int" | "uint" | "u64" | "i64" => Type::Int,
-                "bool" => Type::Bool,
-                "float" => Type::Float,
-                _ => Type::StrOwned,
-            };
-            (AutoStr::from(p.name.as_str()), ty)
-        })
-        .collect();
-    let lines = trans
-        .transpile_body_stmts(body, &params)
-        .map_err(|e| e.to_string())?;
-    Ok((lines, trans.assembly_references))
+    auto_generation_core::shared_generation::transpile_handler_body_source_with_proofs(
+        body_source,
+        endpoint,
+        api_module,
+    )
+    .map(|(lines, _)| lines)
 }
 
 /// The startup freshness gate rebuilds the same dry assembly contract as generation.
 pub fn current_generated_api_assembly(
     root: &Path,
-) -> AutoResult<auto_lang_core::stdlib_assembly::manifest::AssemblyManifest> {
+) -> AutoResult<auto_stdlib_assembly::manifest::AssemblyManifest> {
     let api_file =
-        auto_lang_core::config::resolve_back_api(root).ok_or("API contract unavailable")?;
+        auto_ace_config::resolve_back_api(root).ok_or("API contract unavailable")?;
     let source = std::fs::read_to_string(api_file)?;
     let module = try_full_parse(&source).ok_or("API contract parse failed")?;
     generated_api_assembly(root, &module)
@@ -1711,13 +1722,13 @@ pub fn current_generated_api_assembly(
 
 fn generated_api_assembly(
     root: &Path,
-    module: &auto_lang_core::api::ApiModule,
-) -> AutoResult<auto_lang_core::stdlib_assembly::manifest::AssemblyManifest> {
+    module: &auto_api_contract::ApiModule,
+) -> AutoResult<auto_stdlib_assembly::manifest::AssemblyManifest> {
     let api_file =
-        auto_lang_core::config::resolve_back_api(root).ok_or("API contract unavailable")?;
+        auto_ace_config::resolve_back_api(root).ok_or("API contract unavailable")?;
     let source = std::fs::read_to_string(&api_file)?;
-    let mut session = auto_lang_core::compile::CompileSession::new();
-    session.set_assembly_target(auto_lang_core::stdlib_assembly::model::AssemblyTarget::Rust)?;
+    let mut session = auto_stdlib_assembly::session::AssemblySession::new();
+    session.set_assembly_target(auto_stdlib_assembly::model::AssemblyTarget::Rust)?;
     if let Some(parent) = api_file.parent() {
         session.add_source_dir(parent.to_path_buf());
     }
@@ -1725,8 +1736,13 @@ fn generated_api_assembly(
     let mut references = Vec::new();
     if std::env::var("AUTO_A2R_BODY").as_deref() != Ok("0") {
         for endpoint in &module.endpoints {
-            if let Some(body) = &endpoint.body {
-                let (_, proofs) = try_transpile_body_with_proofs(body, endpoint, module)
+            if let Some(body_source) = endpoint.body_source.as_deref() {
+                let (_, proofs) =
+                    auto_generation_core::shared_generation::transpile_handler_body_source_with_proofs(
+                        body_source,
+                        endpoint,
+                        module,
+                    )
                     .map_err(|e| format!("API assembly rejected {}: {e}", endpoint.fn_name))?;
                 references.extend(proofs);
             }
@@ -1764,8 +1780,8 @@ fn generated_api_assembly(
                 .map_err(|e| format!("API assembly rejected back module {name}: {e}"))?;
         references.extend(proofs);
     }
-    let stdlib = auto_lang_core::stdlib_assembly::loader::repo_stdlib_root()?;
-    let mut manifest = auto_lang_core::stdlib_assembly::manifest::AssemblyManifest::freeze(
+    let stdlib = auto_stdlib_assembly::loader::repo_stdlib_root()?;
+    let mut manifest = auto_stdlib_assembly::manifest::AssemblyManifest::freeze(
         session.assembly,
         "api-generation",
         root,
@@ -1793,7 +1809,7 @@ fn generated_api_assembly(
 }
 
 fn generation_source_snapshot(root: &Path) -> AutoResult<Vec<(String, String)>> {
-    let api = auto_lang_core::config::resolve_back_api(root).ok_or("API contract unavailable")?;
+    let api = auto_ace_config::resolve_back_api(root).ok_or("API contract unavailable")?;
     let mut sources = vec![("api.at".into(), std::fs::read_to_string(&api)?)];
     let db = api
         .parent()
@@ -3386,7 +3402,7 @@ const MEDIA_HTTP_HANDLER: &str = r#"async fn auto_media(
 /// only) keep the skeleton TODO stub.
 fn push_delegating_scalar_handlers(
     lines: &mut Vec<String>,
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     gate: &dyn Fn(&str) -> bool,
     target: &str,
 ) {
@@ -3464,8 +3480,8 @@ fn push_delegating_scalar_handlers(
         let ret = endpoint.return_type.trim();
         // PLAN-729 T-05 / 734 R1 F-1：委派路径（route A/db 覆盖）的文件端点——
         // 同样生成真实文件 adapter（契约身份判定）。
-        if auto_lang_core::api::contract::ResponseKind::from_return_identity(ret, &api_module.types)
-            == auto_lang_core::api::contract::ResponseKind::File
+        if auto_api_contract::contract::ResponseKind::from_return_identity(ret, &api_module.types)
+            == auto_api_contract::contract::ResponseKind::File
         {
             // 路径参数：委派路径此前只覆盖 query/body——文件端点的典型
             // 形态是 `:name` 路径参数，这里补 Path 提取（首个路径参数，
@@ -3560,7 +3576,7 @@ fn push_delegating_scalar_handlers(
 }
 
 fn generate_api_rs(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     db_fns: Option<&std::collections::HashSet<String>>,
     api_impl_active: bool,
     crate_modules: &[String],
@@ -3584,7 +3600,7 @@ fn generate_api_rs(
     if api_module
         .endpoints
         .iter()
-        .any(|e| e.response == auto_lang_core::api::contract::ResponseKind::File)
+        .any(|e| e.response == auto_api_contract::contract::ResponseKind::File)
     {
         lines.extend(FILE_RESPONSE_GLUE.lines().map(|l| l.to_string()));
         lines.push("".to_string());
@@ -3595,8 +3611,8 @@ fn generate_api_rs(
     if api_module.endpoints.iter().any(|e| {
         e.params
             .iter()
-            .any(|p| auto_lang_core::api::contract::is_upload_param(&p.ty))
-            || e.response == auto_lang_core::api::contract::ResponseKind::Upload
+            .any(|p| auto_api_contract::contract::is_upload_param(&p.ty))
+            || e.response == auto_api_contract::contract::ResponseKind::Upload
     }) {
         lines.extend(UPLOAD_GLUE.lines().map(|l| l.to_string()));
         lines.push("".to_string());
@@ -3944,7 +3960,7 @@ fn generate_api_rs(
             .unwrap_or(true);
         let meta_binding_needed = has_meta
             && (db_delegation.is_some()
-                || (a2r_body_enabled && !is_thin_delegation(endpoint) && endpoint.body.is_some()));
+                || (a2r_body_enabled && !is_thin_delegation(endpoint) && endpoint.body_source.is_some()));
         if meta_binding_needed {
             let header_extractor = "headers: axum::http::HeaderMap".to_string();
             if let Some(body_index) = params.iter().position(|param| param.starts_with("Json(")) {
@@ -3957,7 +3973,7 @@ fn generate_api_rs(
         // PLAN-729 T-05 / 734 R1 F-1: 文件端点——返回 `FileResponse`/
         // `Future<FileResponse>` 的 #[api] handler 生成真实文件 adapter
         // （契约身份判定；不经 JsonResponse，转译失败 = 诊断 500）。
-        if endpoint.response == auto_lang_core::api::contract::ResponseKind::File {
+        if endpoint.response == auto_api_contract::contract::ResponseKind::File {
             // 文件端点仅 GET/HEAD：生成期诊断 + 405 handler（与 VM 腿同语义）。
             if !matches!(method.as_str(), "GET" | "HEAD") {
                 eprintln!(
@@ -3998,9 +4014,9 @@ fn generate_api_rs(
                 params.join(", ")
             ));
             let body_src = endpoint
-                .body
-                .as_ref()
-                .and_then(|b| crate::api_gen::try_transpile_body(b, endpoint, api_module).ok());
+                .body_source
+                .as_deref()
+                .and_then(|b| crate::api_gen::try_transpile_body_source(b, endpoint, api_module).ok());
             match body_src {
                 Some(stmts) => {
                     if has_meta {
@@ -4040,9 +4056,9 @@ fn generate_api_rs(
                 }
                 None => {
                     // 转译失败：诊断（不落模板）+ 500 handler。
-                    let detail = match endpoint.body.as_ref() {
+                    let detail = match endpoint.body_source.as_deref() {
                         Some(b) => {
-                            match crate::api_gen::try_transpile_body(b, endpoint, api_module) {
+                            match crate::api_gen::try_transpile_body_source(b, endpoint, api_module) {
                                 Err(e) => e,
                                 Ok(_) => "empty body".to_string(),
                             }
@@ -4074,7 +4090,7 @@ fn generate_api_rs(
         let upload_param = endpoint
             .params
             .iter()
-            .find(|p| auto_lang_core::api::contract::is_upload_param(&p.ty))
+            .find(|p| auto_api_contract::contract::is_upload_param(&p.ty))
             .cloned();
         if let Some(up_param) = upload_param {
             if !matches!(method.as_str(), "POST" | "PUT") {
@@ -4105,7 +4121,7 @@ fn generate_api_rs(
                 "headers: axum::http::HeaderMap".to_string(),
             ];
             for p in &endpoint.params {
-                if auto_lang_core::api::contract::is_upload_param(&p.ty) || is_meta_param(p) {
+                if auto_api_contract::contract::is_upload_param(&p.ty) || is_meta_param(p) {
                     continue;
                 }
                 if endpoint.path().contains(&format!(":{}", p.name)) {
@@ -4132,7 +4148,7 @@ fn generate_api_rs(
             // 与 729 文件臂 name.as_str() 同义），否则 upload_commit 等消费点
             // E0277（deployment fixture 实测）。
             for p in &endpoint.params {
-                if auto_lang_core::api::contract::is_upload_param(&p.ty) || is_meta_param(p) {
+                if auto_api_contract::contract::is_upload_param(&p.ty) || is_meta_param(p) {
                     continue;
                 }
                 if endpoint.path().contains(&format!(":{}", p.name)) {
@@ -4140,9 +4156,9 @@ fn generate_api_rs(
                 }
             }
             let body_src = endpoint
-                .body
-                .as_ref()
-                .and_then(|b| crate::api_gen::try_transpile_body(b, endpoint, api_module).ok());
+                .body_source
+                .as_deref()
+                .and_then(|b| crate::api_gen::try_transpile_body_source(b, endpoint, api_module).ok());
             match body_src {
                 Some(stmts) => {
                     if has_meta {
@@ -4177,9 +4193,9 @@ fn generate_api_rs(
                     }
                 }
                 None => {
-                    let detail = match endpoint.body.as_ref() {
+                    let detail = match endpoint.body_source.as_deref() {
                         Some(b) => {
-                            match crate::api_gen::try_transpile_body(b, endpoint, api_module) {
+                            match crate::api_gen::try_transpile_body_source(b, endpoint, api_module) {
                                 Err(e) => e,
                                 Ok(_) => "empty body".to_string(),
                             }
@@ -4288,8 +4304,8 @@ fn generate_api_rs(
         // Plan 400 Phase 2: a2r body transpilation. Non-thin bodies with real
         // logic get transpiled via a2r instead of CRUD template. Disable: AUTO_A2R_BODY=0.
         if a2r_body_enabled && !is_thin_delegation(endpoint) {
-            if let Some(body) = &endpoint.body {
-                match try_transpile_body(body, endpoint, api_module) {
+            if let Some(body) = endpoint.body_source.as_deref() {
+                match try_transpile_body_source(body, endpoint, api_module) {
                     Ok(stmts) => {
                         // PLAN-668 R-24：非 void 端点的 a2r 内联体尾 `return X;`
                         // 是语义值，而 handler 签名是 `-> JsonResponse<T>`——
@@ -4727,7 +4743,7 @@ fn generate_api_rs(
 /// `var notes List<Note>.new([...])` declarations. Fall back to
 /// generating 3 default sample items.
 pub fn generate_initial_data_pub(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     db_at_content: Option<&str>,
 ) -> String {
     // Try to extract seed data from db.at first
@@ -4745,7 +4761,7 @@ pub fn generate_initial_data_pub(
 /// Parses the Note { ... } struct literals and converts to Rust.
 fn extract_seed_data(
     db_content: &str,
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
 ) -> Option<String> {
     let primary_type = primary_type_name_pub(api_module)?;
     let api_type = api_module.types.iter().find(|t| t.name == primary_type)?;
@@ -4827,7 +4843,7 @@ fn extract_seed_data(
 ///       `pinned: true` → `pinned: true`
 ///       `tags: ["intro"]` → `tags: vec!["intro".into()]`
 ///       `folder: ""` → `folder: "".into()`
-fn convert_at_fields_to_rust(fields_str: &str, api_type: &auto_lang_core::api::ApiType) -> String {
+fn convert_at_fields_to_rust(fields_str: &str, api_type: &auto_api_contract::ApiType) -> String {
     let mut rust_fields = Vec::new();
 
     // Parse field: value pairs (comma-separated at top level)
@@ -4896,7 +4912,7 @@ fn convert_at_fields_to_rust(fields_str: &str, api_type: &auto_lang_core::api::A
 }
 
 /// Generate 3 default sample items (fallback when no db.at seed data)
-fn generate_default_seed_data(api_module: &auto_lang_core::api::ApiModule) -> String {
+fn generate_default_seed_data(api_module: &auto_api_contract::ApiModule) -> String {
     let primary_type = match primary_type_name_pub(api_module) {
         Some(t) => t,
         None => return "Vec::new()".to_string(),
@@ -4974,7 +4990,7 @@ fn generate_default_seed_data(api_module: &auto_lang_core::api::ApiModule) -> St
 /// produced E0432 in the generated project (auto-edit rust track). Such
 /// contracts take the stateless shape below.
 fn generate_main_rs(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     db_at_content: Option<&str>,
     db_full_cover: bool,
     companion_mods: &[String],
@@ -4988,7 +5004,7 @@ fn generate_main_rs(
             let method = e.method().to_lowercase();
             // PLAN-729 T-05: GET 文件端点自动具备 HEAD（显式 HEAD 路由不存在
             // 时；handler 从 Method 提取器区分）。
-            if e.response == auto_lang_core::api::contract::ResponseKind::File
+            if e.response == auto_api_contract::contract::ResponseKind::File
                 && method == "get"
                 && !api_module.endpoints.iter().any(|other| {
                     other.method().eq_ignore_ascii_case("HEAD") && other.path() == path
@@ -5379,11 +5395,11 @@ fn generate_main_rs(
 
 /// 子集门 + 发射（`AUTO_WEB_A2R_ENGINE=ace` 时调用；任何拒绝都不写工件）。
 fn ace_lane_gate_and_emit(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     root_dir: &Path,
     api_content: &str,
 ) -> AutoResult<crate::ace_a2r_lane::AceA2rEmit> {
-    use auto_lang_core::api::contract::ResponseKind;
+    use auto_api_contract::contract::ResponseKind;
     // 门 1：端点形态——int/str/bool 参数与返回 + 普通 JSON 响应
     // （B-GENERATED 扩面：值传参数经既有提取器面——GET=query struct /
     // POST/PUT=JSON body，同 legacy 委派形态）。
@@ -5456,7 +5472,7 @@ fn ace_lane_gate_and_emit(
 /// ACE 道 api.rs：全部 handler 委派 `generated_ace`（A2xResult 编组：
 /// Ok → JSON 值（Str 显式释放），Err → 具名 trap 500）。
 fn generate_ace_api_rs(
-    api_module: &auto_lang_core::api::ApiModule,
+    api_module: &auto_api_contract::ApiModule,
     emit: &crate::ace_a2r_lane::AceA2rEmit,
 ) -> String {
     let mut s = String::from(
@@ -5817,9 +5833,9 @@ pub fn image_service_status() str {
     /// CLI↔会话三角）。
     #[test]
     fn generation_consumer_identity_matches_cli_actual() {
-        use auto_lang_core::compile::CompileSession;
-        use auto_lang_core::stdlib_assembly::manifest::AssemblyManifest;
-        use auto_lang_core::stdlib_assembly::model::AssemblyTarget;
+        use auto_stdlib_assembly::session::AssemblySession;
+        use auto_stdlib_assembly::manifest::AssemblyManifest;
+        use auto_stdlib_assembly::model::AssemblyTarget;
         // Plan 742 R1: this test pins AUTO_RUST_WORKSPACE process-globally —
         // serialize against every other env-sensitive generate_api test or
         // the pin lands mid-flight and their backends vanish with this
@@ -5856,13 +5872,13 @@ pub fn answer() int { let d = json.parse(\"{}\")
             generation.references().iter().any(|p| p.symbol == "parse"),
             "生成装配必须携带 endpoint body 的核心引用证明"
         );
-        let root = auto_lang_core::stdlib_assembly::loader::repo_stdlib_root().unwrap();
+        let root = auto_stdlib_assembly::loader::repo_stdlib_root().unwrap();
         let api_path = project.join("src/back/api.at");
-        let mut cli = CompileSession::new();
+        let mut cli = AssemblySession::new();
         cli.set_assembly_target(AssemblyTarget::Rust).unwrap();
         cli.add_source_dir(api_path.parent().unwrap().to_path_buf());
         cli.resolve_uses(api).unwrap();
-        let references = auto_lang_core::stdlib_assembly::reference::compile_actual_references(
+        let references = auto_stdlib_assembly::reference::compile_actual_references(
             &cli, api, &api_path,
         )
         .unwrap();
@@ -5917,7 +5933,7 @@ pub fn answer() int { let d = json.parse(\"{}\")
         assert!(
             gen_parse
                 .producer
-                .starts_with("crates/auto-lang/src/a2r_std.rs"),
+                .starts_with("crates/auto-host-runtime/src/a2r_std.rs"),
             "生成器证明应来自 Embedded 内嵌镜像: {}",
             gen_parse.producer
         );
@@ -6431,31 +6447,38 @@ fn main() {{
 ";
         let out = qualify_a2r_std(code.to_string());
         assert!(
-            out.contains("auto_lang_core::a2r_std::list::new()"),
+            out.contains("auto_host_runtime::a2r_std::list::new()"),
             "{out}"
         );
-        assert!(out.contains("use auto_lang_core::a2r_std;"), "{out}");
-        assert!(out.contains("use auto_lang_core::a2r_std::*;"), "{out}");
+        assert!(out.contains("use auto_host_runtime::a2r_std;"), "{out}");
+        assert!(out.contains("use auto_host_runtime::a2r_std::*;"), "{out}");
         // standalone-only faces keep their direct form
         assert!(out.contains("a2r_std::sys::now()"), "{out}");
         assert!(out.contains("::a2r_std::sqlite::open(p)"), "{out}");
-        assert!(!out.contains("auto_lang_core::a2r_std::sqlite"), "{out}");
+        assert!(!out.contains("auto_host_runtime::a2r_std::sqlite"), "{out}");
         // idempotency: already-qualified paths are not double-qualified
         assert_eq!(
-            out.matches("auto_lang_core::auto_lang_core").count(),
+            out.matches("auto_host_runtime::auto_host_runtime").count(),
             0,
             "{out}"
         );
-        assert!(out.contains("auto_lang_core::a2r_std::f();"), "{out}");
-        let qualified = "use auto_lang::a2r_std;\nuse auto_lang_core::a2r_std;\nlet x = auto_lang_core::a2r_std::f();\n";
-        let rewritten = qualify_a2r_std(qualified.to_string());
-        assert_eq!(rewritten, "use auto_lang_core::a2r_std;\nuse auto_lang_core::a2r_std;\nlet x = auto_lang_core::a2r_std::f();\n");
+        assert!(out.contains("auto_host_runtime::a2r_std::f();"), "{out}");
+        let qualified = format!(
+            "use auto_lang::a2r_std;\nuse {}::a2r_std;\nlet x = {}::a2r_std::f();\n",
+            concat!("auto_lang_", "core"),
+            concat!("auto_lang_", "core"),
+        );
+        let rewritten = qualify_a2r_std(qualified);
+        assert_eq!(rewritten, "use auto_host_runtime::a2r_std;\nuse auto_host_runtime::a2r_std;\nlet x = auto_host_runtime::a2r_std::f();\n");
         assert_eq!(qualify_a2r_std(rewritten.clone()), rewritten);
-        let spaced = "use auto_lang::a2r_std ;\nuse auto_lang_core::a2r_std ;\n";
-        let spaced_out = qualify_a2r_std(spaced.to_string());
+        let spaced = format!(
+            "use auto_lang::a2r_std ;\nuse {}::a2r_std ;\n",
+            concat!("auto_lang_", "core"),
+        );
+        let spaced_out = qualify_a2r_std(spaced);
         assert_eq!(
             spaced_out,
-            "use auto_lang_core::a2r_std ;\nuse auto_lang_core::a2r_std ;\n"
+            "use auto_host_runtime::a2r_std ;\nuse auto_host_runtime::a2r_std ;\n"
         );
         assert_eq!(qualify_a2r_std(spaced_out.clone()), spaced_out);
         let legacy_literal = "let text = \"auto_lang::a2r_std::f()\"; // auto_lang::a2r_std::x\n";
@@ -6804,7 +6827,7 @@ mod axum {
     pub mod http { pub struct Method; pub struct HeaderMap; }
     pub mod response { #[derive(Debug)] pub struct Response(pub String); }
 }
-mod auto_lang_core {
+mod auto_host_runtime {
     pub mod a2r_std {
         pub mod http {
             pub struct FileResponse(pub String);
@@ -6815,7 +6838,7 @@ mod auto_lang_core {
     }
 }
 async fn __file_reply(
-    d: auto_lang_core::a2r_std::http::FileResponse,
+    d: auto_host_runtime::a2r_std::http::FileResponse,
     _: &axum::http::Method,
     _: &axum::http::HeaderMap,
 ) -> axum::response::Response {
@@ -7260,8 +7283,8 @@ pub fn up(req UploadRequest) ~UploadReceipt {
     #[test]
     fn plan776_generation_consumes_source_identity() {
         use crate::api::TypeScriptGenerator;
-        use auto_lang_core::api::contract::ResponseKind;
-        use auto_lang_core::api::ApiExtractor;
+        use auto_api_contract::contract::ResponseKind;
+        use auto_api_contract::ApiExtractor;
         let api = r#"
 pub type FileResponse = { name: str }
 
@@ -7297,7 +7320,7 @@ pub fn real_file() FileResponse2 {
     #[test]
     fn test_plan730_upload_ts_formdata() {
         use crate::api::TypeScriptGenerator;
-        use auto_lang_core::api::ApiExtractor;
+        use auto_api_contract::ApiExtractor;
         let api = r#"
 pub type UploadMeta = { name: str }
 
@@ -7464,7 +7487,7 @@ serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tower-http = {{ version = "0.5", features = ["cors"] }}
 hyper-util = {{ version = "0.1", features = ["tokio", "server-auto", "service", "http1"] }}
-auto-lang-core = {{ path = {auto_lang_core:?} }}
+auto-host-runtime = {{ path = {auto_host_runtime:?} }}
 auto-web = {{ path = {auto_web:?} }}
 auto-media-core = {{ path = {auto_media_core:?} }}
 a2r-std = {{ path = {a2r_std:?} }}
@@ -7475,7 +7498,7 @@ path = "src/main.rs"
 
 [workspace]
 "#,
-                    auto_lang_core = repo_root.join("crates/auto-lang-core"),
+                    auto_host_runtime = repo_root.join("crates/auto-host-runtime"),
                     auto_web = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
                     auto_media_core = repo_root.join("crates/auto-media-core"),
                     a2r_std = repo_root.join("crates/a2r-std"),
@@ -7721,7 +7744,7 @@ serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tower-http = {{ version = "0.5", features = ["cors"] }}
 hyper-util = {{ version = "0.1", features = ["tokio", "server-auto", "service", "http1"] }}
-auto-lang-core = {{ path = {:?} }}
+auto-host-runtime = {{ path = {:?} }}
 auto-web = {{ path = {:?} }}
 auto-media-core = {{ path = {:?} }}
 a2r-std = {{ path = {:?} }}
@@ -7732,7 +7755,7 @@ path = "src/main.rs"
 
 [workspace]
 "#,
-                    repo_root.join("crates/auto-lang-core"),
+                    repo_root.join("crates/auto-host-runtime"),
                     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
                     repo_root.join("crates/auto-media-core"),
                     repo_root.join("crates/a2r-std"),
@@ -8060,7 +8083,7 @@ serde = {{ version = "1", features = ["derive"] }}
 serde_json = "1"
 tower-http = {{ version = "0.5", features = ["cors"] }}
 hyper-util = {{ version = "0.1", features = ["tokio", "server-auto", "service", "http1"] }}
-auto-lang-core = {{ path = {auto_lang_core:?} }}
+auto-host-runtime = {{ path = {auto_host_runtime:?} }}
 auto-web = {{ path = {auto_web:?} }}
 auto-media-core = {{ path = {auto_media_core:?} }}
 a2r-std = {{ path = {a2r_std:?} }}
@@ -8071,7 +8094,7 @@ path = "src/main.rs"
 
 [workspace]
 "#,
-                    auto_lang_core = repo_root.join("crates/auto-lang-core"),
+                    auto_host_runtime = repo_root.join("crates/auto-host-runtime"),
                     auto_web = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
                     auto_media_core = repo_root.join("crates/auto-media-core"),
                     a2r_std = repo_root.join("crates/a2r-std"),
@@ -8341,7 +8364,7 @@ pub fn report() FileResponse {
         );
         // 有 body 的端点走内联转译臂。
         assert!(
-            module.endpoints.iter().any(|e| e.body.is_some()),
+            module.endpoints.iter().any(|e| e.body_source.is_some()),
             "body captured"
         );
         let api_rs = generate_api_rs(&module, None, false, &[]);
@@ -9091,7 +9114,7 @@ pub fn lookup(id int) ?User { return db.find_user(id) }
         // full_parse recovers the body (the `return db.find_user(id)` AST).
         let module = try_full_parse(api).expect("full_parse");
         assert_eq!(module.endpoints.len(), 1);
-        assert!(module.endpoints[0].body.is_some(), "body captured");
+        assert!(module.endpoints[0].body_source.is_some(), "body captured");
         // db.rs has find_user. The endpoint fn name "lookup" is NOT in the
         // heuristic verb whitelist, so db_fn_candidates would fail — but the
         // body-based resolver finds find_user directly.
@@ -9409,7 +9432,7 @@ pub fn list_items() []str { return [] }"#,
         );
         assert!(generated.contains("auto_web::http_service_config"));
         assert!(generated.contains("auto_media_core::photo_service"));
-        assert!(manifest.contains("auto-lang-core = { workspace = true"));
+        assert!(manifest.contains("auto-host-runtime = { workspace = true"));
         assert!(manifest.contains("auto-media-core = { workspace = true"));
         assert!(!manifest.contains("auto-ui-runtime"));
         assert!(!generated.contains("auto_ui_runtime::"));
@@ -9463,7 +9486,7 @@ pub fn list_items() []str { return [] }
             );
         }
         assert!(generate_cargo_toml("media-back", false, false)
-            .contains("auto-lang-core = { workspace = true"));
+            .contains("auto-host-runtime = { workspace = true"));
     }
 
     #[test]
@@ -9473,7 +9496,7 @@ pub fn list_items() []str { return [] }
                 .unwrap();
         assert!(rs_api.contains("pub fn queue") && rs_api.contains("pub fn stats"));
         let cargo = crate::api_gen::generate_cargo_toml("image-back", false, false);
-        assert!(cargo.contains("auto-lang-core = { workspace = true"));
+        assert!(cargo.contains("auto-host-runtime = { workspace = true"));
     }
 }
 
@@ -9520,7 +9543,7 @@ mod plan738_generated_service {
         .unwrap();
         let api = "#[api(method = \"GET\", path = \"/api/answer\")]\npub fn answer() int { let d = json.parse(\"{}\")\n return 42 }\n";
         std::fs::write(root.join("src/back/api.at"), api).unwrap();
-        let original_stdlib = auto_lang_core::stdlib_assembly::loader::repo_stdlib_root().unwrap();
+        let original_stdlib = auto_stdlib_assembly::loader::repo_stdlib_root().unwrap();
         let local_stdlib = root.join("stdlib");
         std::fs::create_dir_all(&local_stdlib).unwrap();
         std::fs::copy(

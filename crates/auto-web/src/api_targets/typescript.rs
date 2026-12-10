@@ -660,7 +660,7 @@ mod tests {
             }],
             return_type: "FileResponse".to_string(),
             attrs,
-            body: None,
+            body_source: None,
             doc: None,
             response: crate::api::contract::ResponseKind::File,
         };

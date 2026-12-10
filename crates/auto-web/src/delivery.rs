@@ -64,7 +64,7 @@ const ROOT_INPUT_FILES: [&str; 6] = [
 // ace-core embeds `grammars/*.at` and `stdlib/ace/`.
 const ROOT_INPUT_DIRS: [&str; 3] = ["stdlib/auto", "stdlib/ace", "grammars"];
 /// Data-only trees mirrored into the sdk that belong to the facade crate's
-/// test corpus: `auto-lang-core` embeds `crates/auto-lang/test/cases/**`
+/// test corpus: `auto-test-cases` embeds `crates/auto-lang/test/cases/**`
 /// inputs at compile time (PLAN-888 governance / ACE M1 oracle). The
 /// facade crate itself is still never shipped as a package.
 const DATA_TREES: [&str; 1] = ["crates/auto-lang/test/cases"];
@@ -149,7 +149,7 @@ fn classify_closure(
         .unwrap_or_else(|_| web_crate.to_path_buf());
     for (name, dir) in closure {
         // `auto-lang` (facade) is exact; UI/Man families are prefixes.
-        // Language SDK crates (auto-lang-core …) are legitimate members.
+        // Language SDK crates (auto-host-runtime …) are legitimate members.
         if FORBIDDEN_PACKAGES.contains(&name.as_str())
             || name.starts_with("auto-ui")
             || name.starts_with("auto-man")
@@ -226,7 +226,7 @@ fn plan_export(req: &ServiceExportRequest) -> AutoResult<ExportPlan> {
     // Prevalidate the contract before anything is generated: export is
     // strict-only — lenient scaffold placeholders, VM-only projects and
     // contract-less projects are named errors, never empty bundles.
-    let api_file = auto_lang_core::config::resolve_back_api(&project).ok_or(
+    let api_file = auto_ace_config::resolve_back_api(&project).ok_or(
         "导出失败：项目缺少 back API 合同（src/back/api.at / back/api.at / pac.at back 声明）",
     )?;
     let api_content = fs::read_to_string(&api_file)
@@ -273,7 +273,7 @@ fn plan_export(req: &ServiceExportRequest) -> AutoResult<ExportPlan> {
         .to_path_buf();
 
     let roots = [
-        lang_root.join("crates/auto-lang-core"),
+        lang_root.join("crates/auto-host-runtime"),
         lang_root.join("crates/a2r-std"),
         lang_root.join("crates/auto-media-core"),
         web_crate.clone(),
@@ -506,7 +506,7 @@ auto-lang = {{ path = "sdk/crates/auto-lang" }}
 a2r-std = {{ path = "sdk/crates/a2r-std" }}
 auto-media-core = {{ path = "sdk/crates/auto-media-core" }}
 auto-web = {{ path = "sdk/crates/auto-web", version = "=0.1.0" }}
-auto-lang-core = {{ path = "sdk/crates/auto-lang-core" }}
+auto-host-runtime = {{ path = "sdk/crates/auto-host-runtime" }}
 serde_json = "1"
 ureq = {{ version = "2", features = ["json"] }}
 tokio = {{ version = "1", features = ["rt"] }}
@@ -583,7 +583,7 @@ fn stage_payload(plan: &ExportPlan, stage: &Path) -> AutoResult<()> {
         fs::copy(root.join("LICENSE"), destination.join("LICENSE"))
             .map_err(|e| format!("{repo} LICENSE 拷贝失败: {e}"))?;
     }
-    // 5. Projected sdk workspace manifest. auto-lang-core's build script
+    // 5. Projected sdk workspace manifest. auto-lang SDK build scripts
     // hashes the repo-root Cargo.toml AND Cargo.lock into its build
     // identity, so the sdk carries the producer's lock verbatim (the sdk
     // workspace itself is never resolved by consumers — its crates build as
@@ -731,7 +731,7 @@ pub fn verify_delivery_bundle(root: &Path) -> AutoResult<()> {
         ".cargo/config.toml",
         "sdk/Cargo.toml",
         "sdk/crates/auto-web/Cargo.toml",
-        "sdk/crates/auto-lang-core/Cargo.toml",
+        "sdk/crates/auto-host-runtime/Cargo.toml",
         &format!("app/{member}/Cargo.toml"),
         &format!("app/{member}/src/main.rs"),
     ] {

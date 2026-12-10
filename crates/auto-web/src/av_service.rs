@@ -20,7 +20,7 @@
 //! 下载/stream/SSE 凭据消费、`~T` future、axum closure 路由——语言侧
 //! 通道缺位，AV 臂按 501 具名拒绝，不静默回退 legacy。
 
-use auto_lang_core::host_runtime::http_service_messages::{
+use auto_host_runtime::host_runtime::http_service_messages::{
     ApiBody, ApiReply, ApiRequest, HttpRoute,
 };
 use std::path::{Path, PathBuf};

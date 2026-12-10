@@ -7,8 +7,12 @@ license.workspace = true
 [dependencies]
 # PLAN-906: 轻合同单源迁语言仓（Web 消费语言仓 crate，方向=既有 web→lang path 依赖）
 auto-web-contract = { path = "../../../auto-lang/crates/auto-web-contract", version = "=0.1.0" }
-auto-lang-core = { path = "../../../auto-lang/crates/auto-lang-core" }
+auto-ace-config = { path = "../../../auto-lang/crates/auto-ace-config" }
+auto-api-contract = { path = "../../../auto-lang/crates/auto-api-contract" }
+auto-diagnostics = { path = "../../../auto-lang/crates/auto-diagnostics" }
 auto-generation-core = { path = "../../../auto-lang/crates/auto-generation-core", version = "=0.1.0" }
+auto-host-runtime = { path = "../../../auto-lang/crates/auto-host-runtime" }
+auto-stdlib-assembly = { path = "../../../auto-lang/crates/auto-stdlib-assembly" }
 
 a2r-std = { path = "../../../auto-lang/crates/a2r-std" }
 auto-val = { path = "../../../auto-lang/crates/auto-val", features = ["serde"] }
@@ -55,7 +59,6 @@ test-http-e2e = []
 
 [dev-dependencies]
 # PLAN-901：helper 常驻后 dev 测试无需再请求语言 feature。
-auto-lang-core = { path="../../../auto-lang/crates/auto-lang-core" }
 tempfile="3"
 blake3="1.5"
 # PLAN-983 B-PROOF（AV 腿）：真 AV 服务 runner（net974 同款入口，测试侧；

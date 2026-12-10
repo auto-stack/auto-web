@@ -1,7 +1,7 @@
 //! HTTP route matching and request id helpers (legacy VM route tables retired in PLAN-1317).
 use super::*;
 
-pub use auto_lang_core::host_runtime::http_service_messages::{ApiParamSig, HttpRoute};
+pub use auto_host_runtime::host_runtime::http_service_messages::{ApiParamSig, HttpRoute};
 
 #[derive(Debug, Clone)]
 pub struct RouteMatch {

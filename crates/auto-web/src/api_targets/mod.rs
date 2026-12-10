@@ -1,4 +1,4 @@
-pub use auto_lang_core::api::TargetGenerator;
+pub use auto_api_contract::TargetGenerator;
 mod axum;
 mod typescript;
 pub use axum::AxumGenerator;

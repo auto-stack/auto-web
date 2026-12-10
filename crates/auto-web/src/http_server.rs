@@ -1,6 +1,6 @@
 //! HTTP server core for ACE AV services and Axum/Hyper transport (legacy AutoVM host retired in PLAN-1317).
 
-pub use auto_lang_core::host_runtime::http_service_messages::{
+pub use auto_host_runtime::host_runtime::http_service_messages::{
     ApiBody, ApiParamSig, ApiReply, ApiRequest, FileReplySeed, HttpProgramMetadata, HttpRoute,
 };
 

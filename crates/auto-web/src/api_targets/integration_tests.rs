@@ -39,7 +39,7 @@ mod tests {
             params: vec![ApiParam::new("id".to_string(), "int".to_string())],
             return_type: "User".to_string(),
             doc: Some("Get user by ID".to_string()),
-            body: None,
+            body_source: None,
             response: Default::default(),
         };
         module.add_endpoint(get_user);
@@ -51,7 +51,7 @@ mod tests {
             params: vec![],
             return_type: "[]User".to_string(),
             doc: Some("List all users".to_string()),
-            body: None,
+            body_source: None,
             response: Default::default(),
         };
         module.add_endpoint(list_users);
@@ -66,7 +66,7 @@ mod tests {
             ],
             return_type: "User".to_string(),
             doc: Some("Create a new user".to_string()),
-            body: None,
+            body_source: None,
             response: Default::default(),
         };
         module.add_endpoint(create_user);
@@ -78,7 +78,7 @@ mod tests {
             params: vec![ApiParam::new("id".to_string(), "int".to_string())],
             return_type: "bool".to_string(),
             doc: Some("Delete a user".to_string()),
-            body: None,
+            body_source: None,
             response: Default::default(),
         };
         module.add_endpoint(delete_user);
@@ -276,7 +276,7 @@ mod tests {
             ],
             return_type: "[]User".to_string(),
             doc: None,
-            body: None,
+            body_source: None,
             response: Default::default(),
         };
         module.add_endpoint(endpoint);
@@ -307,7 +307,7 @@ mod tests {
         let ts_output = ts_target.generate(&module);
         assert!(!ts_output.is_empty());
 
-        let tauri_target = auto_lang_core::api::Target::Tauri.generator();
+        let tauri_target = auto_api_contract::Target::Tauri.generator();
         assert_eq!(tauri_target.extension(), ".rs");
         assert_eq!(tauri_target.subdirectory(), "tauri");
         let tauri_output = tauri_target.generate(&module);
