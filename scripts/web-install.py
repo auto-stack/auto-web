@@ -166,11 +166,12 @@ def stage_source(output):
         shutil.copy2(lang / relative, destination)
     OWNER.clean_tree(lang / 'vendor/autodown-test-parser', sdk / 'vendor/autodown-test-parser')
     # Compile-time inputs the closure embeds via include_str! (PLAN-1003 T-05
-    # stdlib contracts; PLAN-888/ACE-M1 facade test-cases corpus) — required
-    # since auto-lang-core gained them; surfaced by PLAN-1006's member
-    # delivery closure work. fix-989-sdk-staging.
+    # stdlib contracts; PLAN-888/ACE-M1 facade test-cases corpus;
+    # auto-stdlib-assembly manifest.rs macro crate digest) — surfaced by
+    # PLAN-1006 / PLAN-1320 delivery closure work. fix-989-sdk-staging.
     for contracts in ('stdlib/contracts/operations.toml',
-                      'stdlib/contracts/compatibility.toml'):
+                      'stdlib/contracts/compatibility.toml',
+                      'crates/auto-macros/src/lib.rs'):
         destination = sdk / contracts
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(lang / contracts, destination)
