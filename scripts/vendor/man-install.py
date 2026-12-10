@@ -31,7 +31,6 @@ ROOT_INPUTS = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
-    "stdlib/auto/image.vm.at",
     "docs/schema/aura.at",
 ]
 ROOT_INPUT_DIRS = ['stdlib/auto']

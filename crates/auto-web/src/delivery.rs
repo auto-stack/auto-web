@@ -53,11 +53,10 @@ const VENDOR_TREES: [(&str, &str); 2] = [
 ];
 /// Repo-root compile-time inputs mirrored into the bundle (man-install
 /// ROOT_INPUTS contract + the PLAN-1003 T-05 stdlib contracts).
-const ROOT_INPUT_FILES: [&str; 7] = [
+const ROOT_INPUT_FILES: [&str; 6] = [
     "stdlib/assembly-providers.json",
     "stdlib/auto/image.at",
     "stdlib/auto/image.rs.at",
-    "stdlib/auto/image.vm.at",
     "docs/schema/aura.at",
     "stdlib/contracts/operations.toml",
     "stdlib/contracts/compatibility.toml",
